@@ -513,7 +513,8 @@ local function makeKey(key,x,y)
     b:SetScript("PostClick",postClick)
     table.insert(buttons,b)
 end
--- Turn a thumb key's text to match the key, spaced along its tilted axis.
+-- Turn a thumb key's icon and text to match the key. Text is spaced along the
+-- tilted axis.
 local function tilt(b,angle,up,down)
     local a=math.rad(angle)
     for text,distance in pairs({[b.keyText]=up,[b.caption]=-down}) do
@@ -521,6 +522,17 @@ local function tilt(b,angle,up,down)
         text:SetPoint("CENTER",b,"CENTER",-math.sin(a)*distance,math.cos(a)*distance)
         if text.SetRotation then text:SetRotation(a) end
     end
+    b.icon:ClearAllPoints()
+    b.icon:SetPoint("CENTER")
+    b.icon:SetSize(33,33)
+    for _,t in ipairs({b.icon,b.glow,b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
+    -- The stack count keeps to the icon's bottom right corner.
+    b.count:ClearAllPoints()
+    b.count:SetPoint("CENTER",b,"CENTER",10*math.cos(a)+10*math.sin(a),10*math.sin(a)-10*math.cos(a))
+    if b.count.SetRotation then b.count:SetRotation(a) end
+    -- A cooldown sweep can't be turned, but a round one looks right at any angle.
+    b.cool:SetSwipeTexture("Interface/CharacterFrame/TempPortraitAlphaMask",0,0,0,.8)
+    b.cool:SetUseCircularEdge(true)
 end
 local function shapePress(b,w,h,angle)
     for _,t in ipairs(b.press.art) do
