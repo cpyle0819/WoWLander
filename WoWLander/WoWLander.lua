@@ -1,0 +1,824 @@
+SLASH_WOWLANDER1="/wowlander"
+-- Optional character preset, supplied by a separate Preset.lua.
+local preset=WoWLanderPreset
+-- Moonlander view. Each action is backed by a real action slot, including
+-- macros, consumables and lower spell ranks dragged here by the player.
+local ui=CreateFrame("Frame","WoWLanderFrame",UIParent)
+ui:SetSize(846,362)
+ui:SetMovable(true)
+ui:SetClampedToScreen(true)
+ui:SetFrameStrata("LOW")
+ui:Hide()
+local buttons,originals={},{}
+local cfg
+local function box(parent,layer,r,g,b,a)
+    local t=parent:CreateTexture(nil,layer)
+    t:SetAllPoints()
+    t:SetColorTexture(r,g,b,a)
+    return t
+end
+-- SLUG draws glyphs as vectors, which keeps small and rotated text sharp.
+local function setFont(f,size)
+    if not f:SetFont(STANDARD_TEXT_FONT,size,"OUTLINE, SLUG") then f:SetFont(STANDARD_TEXT_FONT,size,"OUTLINE") end
+end
+local function label(parent,size,point,x,y)
+    local f=parent:CreateFontString(nil,"OVERLAY")
+    setFont(f,size)
+    f:SetPoint(point,parent,point,x,y)
+    f:SetTextColor(1,.85,.55)
+    return f
+end
+-- Shrink text until it fits its key.
+local function fit(f,size,width)
+    setFont(f,size)
+    while size>6 and f:GetStringWidth()>width do
+        size=size-1
+        setFont(f,size)
+    end
+end
+-- Oryx stores the left half first, then the right half. Positions here
+-- are one-based. Only ordinary WoW key chords participate in bindings.
+local aliases={
+    EQUAL="=",MINUS="-",BSPC="BACKSPACE",BSLS=string.char(92),SCLN=";",
+    QUOTE="'",COMMA=",",DOT=".",SLASH="/",LBRC="[",RBRC="]",GRAVE=string.char(96),
+    LEFT_CTRL="CTRL",RIGHT_CTRL="CTRL",LEFT_SHIFT="SHIFT",RIGHT_SHIFT="SHIFT",
+    LEFT_ALT="ALT",RIGHT_ALT="ALT",LEFT_GUI="Win",RIGHT_GUI="Win",
+    ALL_T="Hyper",CW_TOGG="Caps",NONE="None",KC_NO="None",MACRO="Macro"
+}
+local function decode(code)
+    local prefix,raw=code:match("^(.-)KC_(.+)$")
+    if not raw then return aliases[code] or code end
+    return prefix..(aliases[raw] or raw)
+end
+local function profile()
+    local data=WoWLanderLayout
+    if type(data)~="table" or type(data.keys)~="table" or #data.keys~=72 then return end
+    local map={}
+    for i,pair in ipairs(data.keys) do
+        if type(pair)~="table" or type(pair[1])~="string" or type(pair[2])~="string" then return end
+        local key=decode(pair[1]~="" and pair[1] or pair[2])
+        if key=="" then return end
+        map[i]=key
+    end
+    return map
+end
+local function layoutName()
+    local data=WoWLanderLayout
+    if not profile() then return "Built-in layout" end
+    return data.source.."  /  "..data.id.."/"..data.revision.."  /  "..(data.layer or "Game")
+end
+local function binding(key)
+    if key=="" or key=="None" or key=="Macro" or key=="Caps" or key=="Hyper" or key:match("^L%d+$") or key:find("Win") or key:find("WIN%-") then return "" end
+    return GetBindingAction(key,true) or ""
+end
+local function art(parent,layer,path,w,h,point,x,y)
+    local t=parent:CreateTexture(nil,layer)
+    t:SetTexture("Interface/"..path)
+    t:SetSize(w,h)
+    t:SetPoint(point,parent,point,x,y)
+    return t
+end
+local function actionRim(parent,size)
+    local t=art(parent,"OVERLAY","Buttons/UI-Quickslot2",size,size,"CENTER",0,0)
+    -- Use the standalone Quickslot art. A skinned action button may
+    -- refer to an atlas containing many unrelated slices.
+    return t
+end
+-- Blizzard controls the XP strip, bags, menu, artwork and end caps.
+-- The keyboard follows the native bar and has no top-level window art.
+local function position()
+    -- Convert native frame coordinates to this frame's scaled units.
+    -- Reading its top keeps the XP strip independent of the add-on.
+    ui:SetScale(cfg.scale or .72)
+    ui:ClearAllPoints()
+    local bottom=65
+    local rail=MainStatusTrackingBarContainer
+    if not rail or not rail:IsShown() then rail=MicroMenuContainer end
+    if rail and rail.GetTop and rail:GetTop() then
+        bottom=rail:GetTop()*rail:GetEffectiveScale()/UIParent:GetEffectiveScale()
+    end
+    ui:SetPoint("BOTTOM",UIParent,"BOTTOM",cfg.x or 0,cfg.y or (bottom+3)/ui:GetScale())
+end
+local function page()
+    local bonus=GetBonusBarOffset and GetBonusBarOffset() or 0
+    if bonus>0 then return bonus+6 end
+    return GetActionBarPage() or 1
+end
+local function resolve(b)
+    b.initialized=false
+    local command=cfg.slots[b.key] and "" or binding(b.key)
+    b.index=tonumber(command:match("^ACTIONBUTTON(%d+)$"))
+    b.fixed=nil
+    local bar,num=command:match("^MULTIACTIONBAR(%d+)BUTTON(%d+)$")
+    local base=({60,48,24,36})[tonumber(bar)]
+    if base then b.fixed=base+tonumber(num) end
+    if preset and preset.active() and (b.defaultIndex or b.defaultFixed) then
+        b.index,b.fixed=b.defaultIndex,b.defaultFixed
+    end
+    if not b.index and not b.fixed then b.fixed=cfg.slots[b.key] end
+    if b.driver then UnregisterStateDriver(b,"page") b.driver=nil end
+    if b.index then
+        b:SetAttribute("_onstate-page","self:SetAttribute('action',(tonumber(newstate)-1)*12+"..b.index..")")
+        b:SetAttribute("action",(page()-1)*12+b.index)
+        RegisterStateDriver(b,"page","[bonusbar:1] 7; [bonusbar:2] 8; [bonusbar:3] 9; [bonusbar:4] 10; [bar:2] 2; [bar:3] 3; [bar:4] 4; [bar:5] 5; [bar:6] 6; 1")
+        b.driver=true
+    else
+        b:SetAttribute("action",b.fixed)
+    end
+end
+local function slotFor(b)
+    if b.fixed then return b.fixed end
+    if b.index then return (page()-1)*12+b.index end
+end
+local reserved={STRAFELEFT=1,STRAFERIGHT=1,MOVEFORWARD=1,MOVEBACKWARD=1,TURNLEFT=1,TURNRIGHT=1,JUMP=1,TOGGLEGAMEMENU=1,OPENCHAT=1}
+local unusable={SHIFT=1,CTRL=1,ALT=1,LCTRL=1,RCTRL=1,LSHIFT=1,RSHIFT=1,LALT=1,RALT=1,Win=1,RWIN=1,Hyper=1,Caps=1,CAPSLOCK=1,Macro=1,None=1}
+local function canAssign(key)
+    if key=="" or unusable[key] or key:match("^L%d+$") or key:find("WIN%-") then return false end
+    return not reserved[binding(key)]
+end
+-- Clicking a key without an action runs its binding. Secure clicks and macros
+-- come first because they also work in combat.
+local clicks={TOGGLECHARACTER0="CharacterMicroButton",TOGGLESPELLBOOK="SpellbookMicroButton",TOGGLETALENTS="TalentMicroButton",TOGGLEPROFESSIONBOOK="ProfessionMicroButton",TOGGLELEGACYSYSTEM="LegacyMicroButton",TOGGLEQUESTLOG="QuestLogMicroButton",TOGGLEGUILDTAB="GuildMicroButton",TOGGLEGROUPFINDER="LFDMicroButton",TOGGLECOLLECTIONS="CollectionsMicroButton",TOGGLEGAMEMENU="MainMenuMicroButton"}
+local macros={TARGETNEARESTENEMY="/targetenemy",TARGETNEARESTFRIEND="/targetfriend",TARGETLASTTARGET="/targetlasttarget",ASSISTTARGET="/assist",ATTACKTARGET="/startattack",TARGETSELF="/target player"}
+local keyboardOnly={TOGGLEAUTORUN=1,TOGGLERUN=1,TOGGLE_VOICE_PUSH_TO_TALK=1}
+local function runnable(command)
+    if keyboardOnly[command] then return false end
+    for _,prefix in ipairs({"TOGGLE","OPEN","REPLY","CHAT","SCREENSHOT","PAWN_"}) do
+        if command:sub(1,#prefix)==prefix then return true end
+    end
+    return false
+end
+local function setAction(b)
+    b.command=nil
+    if slotFor(b) then return b:SetAttribute("type","action") end
+    local command=binding(b.key)
+    local frame=clicks[command] and _G[clicks[command]]
+    if command=="TOGGLEWORLDMAP" then frame=MinimapCluster and MinimapCluster.ZoneTextButton end
+    if frame then
+        b:SetAttribute("clickbutton",frame)
+        b:SetAttribute("type","click")
+    elseif macros[command] then
+        b:SetAttribute("macrotext",macros[command])
+        b:SetAttribute("type","macro")
+    else
+        b:SetAttribute("type",nil)
+        if command~="" then b.command=command end
+    end
+end
+local function runCommand(b)
+    if runnable(b.command) then
+        if not InCombatLockdown() then RunBinding(b.command) end
+    else
+        UIErrorsFrame:AddMessage("WoW only allows that from the keyboard.",1,.1,.1)
+    end
+end
+local movement={STRAFELEFT="Left",STRAFERIGHT="Right",MOVEFORWARD="Fwd",MOVEBACKWARD="Back",JUMP="Jump",TARGETNEARESTENEMY="Target"}
+local function refreshButton(b)
+    if not b.index and not b.fixed and b.initialized then return end
+    b.initialized=true
+    local slot=slotFor(b)
+
+    local icon=slot and GetActionTexture(slot)
+    b.icon:SetTexture(icon)
+    b.icon:SetShown(icon~=nil)
+    b.caption:SetText("")
+    b.count:SetText("")
+    if icon then
+        local n=GetActionCount(slot)
+        if n and n>1 then b.count:SetText(n) end
+        local start,duration,enabled=GetActionCooldown(slot)
+        if start and duration and duration>0 and enabled~=0 then
+            b.cool:SetCooldown(start,duration)
+        else
+            b.cool:Clear()
+        end
+        local usable,power=IsUsableAction(slot)
+        if usable then b.icon:SetVertexColor(1,1,1)
+        elseif power then b.icon:SetVertexColor(.5,.65,1)
+        else b.icon:SetVertexColor(.48,.48,.48) end
+        b.glow:SetShown(IsCurrentAction(slot) or IsAutoRepeatAction(slot))
+    else
+        b.cool:Clear()
+        b.glow:Hide()
+        if not slot then
+            b.caption:SetText(movement[binding(b.key)] or "")
+            fit(b.caption,10,36)
+        end
+    end
+end
+local function refresh()
+    if not ui:IsShown() then return end
+    for _,b in ipairs(buttons) do refreshButton(b) end
+end
+local function tip(b)
+    local slot=slotFor(b)
+    if not slot or not HasAction(slot) then return GameTooltip:Hide() end
+    GameTooltip:SetOwner(b,"ANCHOR_TOP")
+    GameTooltip:SetAction(slot)
+    GameTooltip:Show()
+end
+-- Mouse editing follows Blizzard's action buttons. Shift picks an action up,
+-- left click or release places or swaps it, right click discards it.
+local function canPickup()
+    return IsModifiedClick("PICKUPACTION") or GetCVar("lockActionBars")=="0"
+end
+local function changed(b)
+    refresh()
+    if b:IsMouseOver() then tip(b) end
+end
+-- Keys without an action slot borrow an unused one when something is dropped
+-- on them. The key is bound to it until the action is picked up again.
+local customKeys=CreateFrame("Frame")
+local function bindCustom()
+    if InCombatLockdown() then return end
+    ClearOverrideBindings(customKeys)
+    if not cfg.enabled then return end
+    for _,b in ipairs(buttons) do
+        if cfg.slots[b.key] and b.fixed==cfg.slots[b.key] then
+            SetOverrideBinding(customKeys,true,b.key,"CLICK "..b:GetName()..":Keybind")
+        end
+    end
+end
+local function pickUp(b)
+    local slot=slotFor(b)
+    if InCombatLockdown() or GetCursorInfo() or not slot or not HasAction(slot) then return end
+    PickupAction(slot)
+    if cfg.slots[b.key]==slot then
+        cfg.slots[b.key]=nil
+        ui:UpdateMode()
+        bindCustom()
+    end
+    changed(b)
+end
+local function assign(b)
+    if not canAssign(b.key) then
+        UIErrorsFrame:AddMessage("That key is reserved and can't hold an action.",1,.1,.1)
+        return
+    end
+    local used={}
+    for _,other in ipairs(buttons) do
+        local slot=slotFor(other)
+        if slot then used[slot]=true end
+    end
+    for _,slot in pairs(cfg.slots) do used[slot]=true end
+    for _,range in ipairs({{145,180},{25,48},{13,24}}) do
+        for slot=range[1],range[2] do
+            if not used[slot] and not HasAction(slot) then
+                pcall(PlaceAction,slot)
+                if HasAction(slot) then
+                    cfg.slots[b.key]=slot
+                    ui:UpdateMode()
+                    bindCustom()
+                    return
+                end
+                if not GetCursorInfo() then return end
+            end
+        end
+    end
+    UIErrorsFrame:AddMessage("No free action slot for that key.",1,.1,.1)
+end
+local placedAt
+local function justPlaced() return placedAt and GetTime()-placedAt<.1 end
+local function place(b)
+    if InCombatLockdown() or not GetCursorInfo() then return end
+    -- A release can raise both a click and a drop. The second would undo a swap.
+    if justPlaced() then return end
+    placedAt=GetTime()
+    local slot=slotFor(b)
+    if slot then PlaceAction(slot) else assign(b) end
+    changed(b)
+end
+-- Editing clicks must not also cast, so the secure action is removed for the
+-- length of one click. Combat clicks are left entirely to the secure template.
+local function preClick(b,mouse,down)
+    -- Key presses arrive as "Keybind" and always just use the action.
+    if InCombatLockdown() or (mouse~="LeftButton" and mouse~="RightButton") then return end
+    if down then
+        b.dragged=nil
+        b.carrying=nil
+        b.armed=mouse=="LeftButton" and IsModifiedClick("PICKUPACTION")
+    end
+    if GetCursorInfo() then b.carrying=true end
+    if b.carrying or b.dragged or b.armed then
+        b.editing=true
+        b:SetAttribute("type",nil)
+    end
+end
+local function postClick(b,mouse,down)
+    if not b.editing then
+        if mouse=="LeftButton" and not down and b.command then runCommand(b) end
+        return
+    end
+    b.editing=nil
+    if InCombatLockdown() then return end
+    setAction(b)
+    if down then return end
+    if GetCursorInfo() then
+        if mouse=="RightButton" then ClearCursor() changed(b)
+        elseif mouse=="LeftButton" then place(b) end
+    elseif b.armed and not b.dragged and not b.carrying and not justPlaced() then
+        pickUp(b)
+    end
+end
+local function makeKey(key,x,y,index,fixed)
+    local b=CreateFrame("Button","WoWLanderKey"..(#buttons+1),ui,"SecureActionButtonTemplate,SecureHandlerStateTemplate")
+    b:SetSize(40,40)
+    b:SetPoint("TOPLEFT",x,-y)
+    b.key,b.defaultIndex,b.defaultFixed=key,index,fixed
+    local inside=box(b,"BORDER",.045,.039,.033,.79)
+    b.inside=inside
+    inside:ClearAllPoints()
+    inside:SetPoint("TOPLEFT",1,-1)
+    inside:SetPoint("BOTTOMRIGHT",-1,1)
+    b.icon=b:CreateTexture(nil,"ARTWORK")
+    b.icon:SetPoint("TOPLEFT",2,-2)
+    b.icon:SetPoint("BOTTOMRIGHT",-2,2)
+    b.icon:SetTexCoord(0,1,0,1)
+    b.rim=actionRim(b,66)
+    b.glow=art(b,"OVERLAY","Buttons/UI-ActionButton-Border",68,68,"CENTER",0,0)
+    b.glow:SetBlendMode("ADD")
+    b.glow:SetVertexColor(1,.78,.22)
+    b.cool=CreateFrame("Cooldown",nil,b,"CooldownFrameTemplate")
+    b.cool:SetAllPoints(b.icon)
+    local legend=CreateFrame("Frame",nil,b)
+    legend:SetAllPoints()
+    legend:SetFrameLevel(b.cool:GetFrameLevel()+2)
+    local keyText=label(legend,11,"TOPRIGHT",-3,-2)
+    keyText:SetTextColor(.95,.95,.95)
+    keyText:SetShadowOffset(1,-1)
+    local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PGUP="PgUp",PGDN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
+    local mods,base="",key
+    while base:match("^%u+%-.") do
+        mods=mods..base:sub(1,1).."+"
+        base=base:gsub("^%u+%-","",1)
+    end
+    keyText:SetText(mods..(short[base] or base))
+    fit(keyText,11,34)
+    b.keyText=keyText
+    b.count=label(legend,11,"BOTTOMRIGHT",-2,2)
+    b.caption=label(legend,10,"BOTTOM",0,4)
+    b.caption:SetTextColor(.76,.73,.65)
+    b:SetPushedTexture("Interface/Buttons/UI-Quickslot-Depress")
+    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square")
+    b:SetScript("OnEnter",tip)
+    b:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    b:RegisterForClicks("AnyUp","AnyDown")
+    b:RegisterForDrag("LeftButton")
+    b:SetScript("OnDragStart",function(self)
+        if not canPickup() then return end
+        self.dragged=true
+        pickUp(self)
+    end)
+    b:SetScript("OnReceiveDrag",place)
+    b:SetScript("PreClick",preClick)
+    b:SetScript("PostClick",postClick)
+    table.insert(buttons,b)
+end
+-- Turn a thumb key's text to match the key, spaced along its tilted axis.
+local function tilt(b,angle,up,down)
+    local a=math.rad(angle)
+    for text,distance in pairs({[b.keyText]=up,[b.caption]=-down}) do
+        text:ClearAllPoints()
+        text:SetPoint("CENTER",b,"CENTER",-math.sin(a)*distance,math.cos(a)*distance)
+        if text.SetRotation then text:SetRotation(a) end
+    end
+end
+local function thumb(key,x,y,angle,shared)
+    makeKey(key,x-19,y-19,nil,shared[key])
+    local b=buttons[#buttons]
+    b:SetSize(38,38)
+    b.isThumb=true
+    b.rim:SetAlpha(0)
+    b.inside:ClearAllPoints()
+    b.inside:SetPoint("CENTER")
+    b.inside:SetSize(38,68)
+    b.inside:SetRotation(math.rad(angle))
+    tilt(b,angle,25,25)
+end
+local function build()
+    local main,shared=preset and preset.main or {},preset and preset.shared or {}
+    local physical=profile()
+    local left={
+        {"=","1","2","3","4","5"},
+        {"TAB","Q","W","E","R","T","None"},
+        {"BACKSPACE","A","S","D","F","G","None"},
+        {"SHIFT","Z","X","C","V","B"},
+        {"CTRL","CAPSLOCK","LCTRL","LEFT","RIGHT"}
+    }
+    local right={
+        {"None","6","7","8","9","0","-"},
+        {false,"Y","U","I","O","P","\\"},
+        {"ALT","H","J","K","L",";","RWIN"},
+        {false,"N","M",",",".","RCTRL","RSHIFT"},
+        {false,false,"UP","DOWN","[","]","END"}
+    }
+    if physical then
+        -- Oryx rows per half: 7,7,7,6,5 plus upper thumb and 3 long thumbs.
+        for half,rows in ipairs({left,right}) do
+            local offset=(half-1)*36
+            for r,count in ipairs({7,7,7,6,5}) do
+                local first=(half==2 and r==4 and 2) or (half==2 and r==5 and 3) or 1
+                for c=first,first+count-1 do
+                    rows[r][c]=physical[offset+c-first+1]
+                end
+                offset=offset+count
+            end
+        end
+    end
+    local stagger={13,9,5,0,5,9,13}
+    for half,rows in ipairs({left,right}) do
+        for row,letters in ipairs(rows) do
+            for col,key in ipairs(letters) do
+                if key then
+                    local x=(half==1 and 6 or 545)+(col-1)*43
+                    local y=27+(row-1)*44+stagger[half==1 and col or 8-col]
+                    makeKey(key,x,y,main[key],shared[key])
+                end
+            end
+        end
+    end
+    local layout=physical or {[33]="None",[34]="SPACE",[35]="BACKSPACE",[36]="ALT",[69]="ESCAPE",[70]="ALT",[71]="TAB",[72]="ENTER"}
+    thumb(layout[34],263,274,-30,shared)
+    thumb(layout[35],302,297,-30,shared)
+    thumb(layout[36],341,320,-30,shared)
+    thumb(layout[70],505,320,30,shared)
+    thumb(layout[71],544,297,30,shared)
+    thumb(layout[72],583,274,30,shared)
+    for i,key in ipairs({layout[33],layout[69]}) do
+        local x=i==1 and 318 or 528
+        makeKey(key,x-19,216)
+        local b=buttons[#buttons]
+        b.isThumb=true
+        b.rim:SetAlpha(0)
+        b.inside:ClearAllPoints()
+        b.inside:SetPoint("CENTER")
+        b.inside:SetSize(71,35)
+        b.inside:SetRotation(math.rad(i==1 and -30 or 30))
+        tilt(b,i==1 and -30 or 30,9,9)
+    end
+    -- Modified actions stay available even when no physical key emits the chord.
+    if physical and preset and preset.active() then
+        for i,key in ipairs(preset.chords) do
+            local found=false
+            for _,v in ipairs(physical) do if v==key then found=true end end
+            if not found then makeKey(key,382+(i-1)*43,216,nil,shared[key]) end
+        end
+    end
+end
+local function stock(show)
+    local function fade(frame,alpha)
+        if not frame then return end
+        local o=originals[frame]
+        if show then
+            if not o then return end
+            if alpha then frame:SetAlpha(o.alpha) end
+            frame:EnableMouse(o.mouse)
+            originals[frame]=nil
+        else
+            originals[frame]=o or {alpha=frame:GetAlpha(),mouse=frame:IsMouseEnabled()}
+            if alpha then frame:SetAlpha(0) end
+            frame:EnableMouse(false)
+        end
+    end
+    for _,prefix in ipairs({"ActionButton","MultiBarBottomLeftButton","MultiBarBottomRightButton"}) do
+        for i=1,12 do fade(_G[prefix..i],true) end
+    end
+    -- Hidden bars must let the mouse through: Blizzard raises them above the
+    -- keyboard while something is on the cursor, and they would catch the drop.
+    fade(MainActionBar)
+    fade(MultiBarBottomLeft)
+    fade(MultiBarBottomRight)
+    local pages=MainActionBar and MainActionBar.ActionBarPageNumber
+    if pages then
+        fade(pages.UpButton)
+        fade(pages.DownButton)
+    end
+end
+-- The bottom bar is three Blizzard frames in a row: action slots, menu and
+-- bags. With the slots gone, the rest is centred and the left gryphon and XP
+-- bar follow. Only widget positions change, so Blizzard's own code stays
+-- untainted and can lay the bar out again at any time.
+local editing=false
+local moved={}
+local function samePoint(a,b)
+    return a[1]==b[1] and a[2]==b[2] and a[3]==b[3] and math.abs(a[4]-b[4])<.01 and math.abs(a[5]-b[5])<.01
+end
+local function setPoint(frame,p)
+    local clear,set=frame.ClearAllPointsBase or frame.ClearAllPoints,frame.SetPointBase or frame.SetPoint
+    clear(frame)
+    set(frame,p[1],p[2],p[3],p[4],p[5])
+end
+-- Blizzard's own anchor, even while ours is in place.
+local function homePoint(frame)
+    local now={frame:GetPoint(1)}
+    if not now[5] then return end
+    local m=moved[frame]
+    if m and samePoint(now,m.set) then return m.home end
+    return now
+end
+local function move(frame,...)
+    local home=homePoint(frame)
+    if not home then return end
+    setPoint(frame,{...})
+    moved[frame]={home=home,set={frame:GetPoint(1)}}
+end
+local function goHome(frame)
+    local home=moved[frame] and homePoint(frame)
+    if home then setPoint(frame,home) end
+    moved[frame]=nil
+end
+local function locked(frame) return InCombatLockdown() and frame:IsProtected() end
+local xpWidth={}
+local function sizeXP(bar,width)
+    local old=bar:GetWidth()
+    if math.abs(old-width)<.01 then return end
+    bar:SetWidth(width)
+    if bar.BarFrameTexture then bar.BarFrameTexture:SetWidth(bar.BarFrameTexture:GetWidth()+width-old) end
+    for _,inner in pairs(bar.bars or {}) do
+        inner:SetWidth(width-3)
+        if inner.StatusBar then inner.StatusBar:SetWidth(width-3) end
+    end
+    if bar.HorizontalDividersPool then
+        for divider in bar.HorizontalDividersPool:EnumerateActive() do
+            local point,rel,relPoint,x,y=divider:GetPoint(1)
+            if x then divider:SetPoint(point,rel,relPoint,x*width/old,y) end
+        end
+    end
+end
+local function gamepad() return InputUtil and InputUtil.IsGamepadUIEnabled and InputUtil.IsGamepadUIEnabled() end
+local function expandBar()
+    for _,bar in ipairs({MainStatusTrackingBarContainer or false,SecondaryStatusTrackingBarContainer or false}) do
+        if bar and xpWidth[bar] and not locked(bar) then
+            if not gamepad() then sizeXP(bar,xpWidth[bar]) end
+            xpWidth[bar]=nil
+            goHome(bar)
+        end
+    end
+    if InCombatLockdown() or not MainActionBar then return end
+    goHome(MicroMenuContainer)
+    goHome(MainActionBar.EndCaps.LeftEndCap)
+    MainActionBar:SetAlpha(1)
+end
+local function compactBar()
+    if not cfg or not MainActionBar or not MicroMenuContainer or not BagsBar then return end
+    if not cfg.enabled or editing or gamepad() then return end
+    local menu,bags=MicroMenuContainer,BagsBar
+    local ms,bs=menu:GetScale(),bags:GetScale()
+    local menuWidth,bagsWidth=menu:GetWidth()*ms,bags:GetWidth()*bs
+    local home,bagPoint=homePoint(menu),{bags:GetPoint(1)}
+    if not home or not bagPoint[5] or menuWidth<50 or bagsWidth<50 then return end
+    -- Leave pieces alone if they were moved somewhere else in Edit Mode.
+    local together=home[1]=="BOTTOM" and home[2]==UIParent and bagPoint[2]==menu
+    local total=menuWidth+bagPoint[4]*bs+bagsWidth
+    if not InCombatLockdown() then
+        MainActionBar.EndCaps:SetIgnoreParentAlpha(true)
+        MainActionBar:SetAlpha(0)
+        if together then move(menu,"BOTTOM",UIParent,"BOTTOM",(menuWidth-total)/2/ms,home[5]) end
+        local cap=MainActionBar.EndCaps.LeftEndCap
+        local capHome=homePoint(cap)
+        if capHome and capHome[2]==MainActionBar then
+            -- Level with the right gryphon, which hangs off the bags.
+            local cs=cap:GetEffectiveScale()/UIParent:GetEffectiveScale()
+            local y=(bagPoint[5]+bags:GetHeight()/2)*bs/cs+capHome[5]
+            move(cap,"RIGHT",menu,"BOTTOMLEFT",capHome[4]-2,y)
+        end
+    end
+    if not together then return end
+    for _,bar in ipairs({MainStatusTrackingBarContainer or false,SecondaryStatusTrackingBarContainer or false}) do
+        local p=bar and not locked(bar) and homePoint(bar)
+        if p and p[2]==UIParent and p[3]=="BOTTOM" and bar:IsInDefaultPosition() then
+            xpWidth[bar]=xpWidth[bar] or bar:GetWidth()
+            sizeXP(bar,(total+12)/bar:GetScale())
+            move(bar,"BOTTOM",UIParent,"BOTTOM",0,p[5])
+        end
+    end
+end
+if EditModeManagerFrame and EditModeManagerFrame.UpdateBottomActionBarPositions then
+    hooksecurefunc(EditModeManagerFrame,"UpdateBottomActionBarPositions",compactBar)
+end
+if MicroMenu and MicroMenu.ResetMicroMenuPosition then hooksecurefunc(MicroMenu,"ResetMicroMenuPosition",compactBar) end
+function ui:UpdateMode()
+    if not cfg or InCombatLockdown() then return end
+    if not cfg.enabled then
+        ui:Hide()
+        stock(true)
+        expandBar()
+        return
+    end
+    if #buttons==0 then build() end
+    if editing then expandBar() else compactBar() end
+    position()
+    for _,b in ipairs(buttons) do
+        resolve(b)
+        setAction(b)
+        b:SetAlpha((slotFor(b) or canAssign(b.key)) and 1 or .4)
+    end
+    ui:Show()
+    refresh()
+    stock(false)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(.5,function()
+            if ui:IsShown() and not InCombatLockdown() then compactBar() position() end
+        end)
+    end
+end
+-- Edit Mode: drag the highlighted keyboard to move it, click it for settings.
+local selection,dialog
+local function create(kind,parent,...)
+    for _,template in ipairs({...}) do
+        local ok,f=pcall(CreateFrame,kind,nil,parent,template)
+        if ok and f then return f,template end
+    end
+    return CreateFrame(kind,nil,parent)
+end
+local function setScale(scale)
+    if InCombatLockdown() then return end
+    scale=math.max(.5,math.min(1.5,math.floor(scale*100+.5)/100))
+    local old=cfg.scale or .72
+    if scale==old then return end
+    -- Offsets are stored in scaled units, so convert them to stay in place.
+    if cfg.x then cfg.x=cfg.x*old/scale end
+    if cfg.y then cfg.y=cfg.y*old/scale end
+    cfg.scale=scale
+    ui:UpdateMode()
+end
+local function showDialog()
+    if not dialog then
+        dialog=CreateFrame("Frame",nil,UIParent)
+        dialog:SetSize(300,150)
+        dialog:SetPoint("CENTER",0,120)
+        dialog:SetFrameStrata("DIALOG")
+        dialog:SetClampedToScreen(true)
+        dialog:EnableMouse(true)
+        dialog:SetMovable(true)
+        dialog:RegisterForDrag("LeftButton")
+        dialog:SetScript("OnDragStart",dialog.StartMoving)
+        dialog:SetScript("OnDragStop",dialog.StopMovingOrSizing)
+        local border,template=create("Frame",dialog,"DialogBorderTranslucentTemplate")
+        border:SetAllPoints()
+        if not template then box(border,"BACKGROUND",.03,.03,.03,.9) end
+        local title=dialog:CreateFontString(nil,"ARTWORK","GameFontHighlightLarge")
+        title:SetPoint("TOP",0,-15)
+        title:SetText("WoWLander")
+        local close=create("Button",dialog,"UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT")
+        close:SetScript("OnClick",function() dialog:Hide() selection:Mark(false) end)
+        dialog.text=dialog:CreateFontString(nil,"ARTWORK","GameFontHighlight")
+        dialog.text:SetPoint("TOP",0,-48)
+        local slider,kind=create("Slider",dialog,"UISliderTemplate","OptionsSliderTemplate")
+        dialog.slider=slider
+        slider:SetOrientation("HORIZONTAL")
+        slider:SetSize(240,17)
+        slider:SetPoint("TOP",0,-68)
+        if not kind then
+            box(slider,"BACKGROUND",.2,.2,.2,.9)
+            slider:SetThumbTexture("Interface/Buttons/UI-SliderBar-Button-Horizontal")
+        end
+        slider:SetMinMaxValues(50,150)
+        slider:SetValueStep(1)
+        slider:SetObeyStepOnDrag(true)
+        slider:SetScript("OnValueChanged",function(_,value)
+            setScale(value/100)
+            dialog:Sync()
+        end)
+        local reset=create("Button",dialog,"UIPanelButtonTemplate")
+        reset:SetSize(180,24)
+        reset:SetPoint("BOTTOM",0,18)
+        reset:SetText("Reset To Default Position")
+        reset:SetScript("OnClick",function()
+            if InCombatLockdown() then return end
+            cfg.x,cfg.y=nil,nil
+            ui:UpdateMode()
+        end)
+        function dialog:Sync()
+            local percent=math.floor((cfg.scale or .72)*100+.5)
+            self.text:SetText("Scale: "..percent.."%")
+            if math.floor(self.slider:GetValue()+.5)~=percent then self.slider:SetValue(percent) end
+        end
+    end
+    dialog:Sync()
+    dialog:Show()
+end
+local function buildSelection()
+    selection=CreateFrame("Frame",nil,ui)
+    selection:SetAllPoints()
+    selection:SetFrameStrata("HIGH")
+    selection:EnableMouse(true)
+    selection:EnableMouseWheel(true)
+    selection:RegisterForDrag("LeftButton")
+    local fill=box(selection,"BACKGROUND",.1,.45,.9,.25)
+    local lines={}
+    for i,side in ipairs({"TOP","BOTTOM","LEFT","RIGHT"}) do
+        local t=selection:CreateTexture(nil,"BORDER")
+        t:SetPoint(i==2 and "BOTTOMLEFT" or i==4 and "TOPRIGHT" or "TOPLEFT")
+        t:SetPoint(i==1 and "TOPRIGHT" or i==3 and "BOTTOMLEFT" or "BOTTOMRIGHT")
+        if i<3 then t:SetHeight(2) else t:SetWidth(2) end
+        lines[i]=t
+    end
+    local name=selection:CreateFontString(nil,"OVERLAY","GameFontHighlightLarge")
+    name:SetPoint("CENTER")
+    name:SetText("WoWLander")
+    -- Blue while available, gold while selected, like Blizzard's own frames.
+    function selection:Mark(selected)
+        local r,g,b=.25,.65,1
+        if selected then r,g,b=1,.82,.1 end
+        fill:SetColorTexture(r,g,b,.22)
+        for _,t in ipairs(lines) do t:SetColorTexture(r,g,b,.9) end
+    end
+    local function select()
+        if EditModeManagerFrame and EditModeManagerFrame.ClearSelectedSystem then
+            pcall(EditModeManagerFrame.ClearSelectedSystem,EditModeManagerFrame)
+        end
+        selection:Mark(true)
+        showDialog()
+    end
+    selection:SetScript("OnMouseDown",select)
+    selection:SetScript("OnMouseWheel",function(_,delta)
+        setScale((cfg.scale or .72)+delta*.02)
+        if dialog and dialog:IsShown() then dialog:Sync() end
+    end)
+    selection:SetScript("OnDragStart",function()
+        if not InCombatLockdown() then ui:StartMoving() selection.moving=true end
+    end)
+    selection:SetScript("OnDragStop",function()
+        if not selection.moving or InCombatLockdown() then return end
+        selection.moving=nil
+        ui:StopMovingOrSizing()
+        cfg.x=ui:GetCenter()-UIParent:GetWidth()/(2*ui:GetScale())
+        cfg.y=ui:GetBottom()
+        position()
+    end)
+    if EditModeManagerFrame and EditModeManagerFrame.SelectSystem then
+        hooksecurefunc(EditModeManagerFrame,"SelectSystem",function()
+            selection:Mark(false)
+            if dialog then dialog:Hide() end
+        end)
+    end
+end
+local function editMode(on)
+    editing=on
+    if not cfg or InCombatLockdown() then return end
+    local active=on and cfg.enabled
+    if active and not selection then buildSelection() end
+    -- Let Blizzard's own bar be selected through the bottom row.
+    for _,b in ipairs(buttons) do b:EnableMouse(not active) end
+    if selection then
+        selection:Mark(false)
+        selection:SetShown(active)
+    end
+    if dialog then dialog:Hide() end
+    ui:UpdateMode()
+end
+if EventRegistry and EventRegistry.RegisterCallback then
+    EventRegistry:RegisterCallback("EditMode.Enter",function() editMode(true) end,ui)
+    EventRegistry:RegisterCallback("EditMode.Exit",function() editMode(false) end,ui)
+elseif EditModeManagerFrame then
+    EditModeManagerFrame:HookScript("OnShow",function() editMode(true) end)
+    EditModeManagerFrame:HookScript("OnHide",function() editMode(false) end)
+end
+SlashCmdList.WOWLANDER=function(cmd)
+    if InCombatLockdown() then return print("WoWLander: leave combat first.") end
+    if cmd=="layout" then return print("WoWLander: "..layoutName()) end
+    if cmd=="off" then cfg.enabled=false
+    elseif cmd=="on" then cfg.enabled=true
+    elseif cmd=="reset" then cfg.x=nil cfg.y=nil cfg.scale=nil
+    elseif not (preset and preset.command(cmd,cfg)) then
+        return print("WoWLander: /wowlander on, off, reset or layout. Move and scale it in Edit Mode.")
+    end
+    ui:UpdateMode()
+    bindCustom()
+    if editing then editMode(true) end
+end
+local events=CreateFrame("Frame")
+for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
+    events:RegisterEvent(ev)
+end
+events:SetScript("OnEvent",function(self,event)
+    if event=="PLAYER_ENTERING_WORLD" then
+        WoWLanderDB=WoWLanderDB or {enabled=true}
+        cfg=WoWLanderDB
+        cfg.slots=cfg.slots or {}
+        ui:UpdateMode()
+        bindCustom()
+    elseif event=="PLAYER_REGEN_ENABLED" then
+        if cfg then
+            ui:UpdateMode()
+            bindCustom()
+            if editing then editMode(true) elseif selection and selection:IsShown() then editMode(false) end
+        end
+    elseif event=="PLAYER_REGEN_DISABLED" then
+        -- This event arrives just before the combat lockdown begins.
+        if selection and selection:IsShown() then
+            if selection.moving then selection:GetScript("OnDragStop")(selection) end
+            local was=editing
+            editMode(false)
+            editing=was
+        end
+    end
+    if (event=="UPDATE_BINDINGS" or event=="UI_SCALE_CHANGED" or event=="EDIT_MODE_LAYOUTS_UPDATED" or event=="DISPLAY_SIZE_CHANGED") and cfg and not InCombatLockdown() then
+        ui:UpdateMode()
+    end
+    if ui:IsShown() then
+        refresh()
+    end
+end)

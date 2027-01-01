@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: WoWLander
+## Notes: Your ZSA Moonlander as an action bar
+## Version: 1.0.0
+## IconTexture: Interface\AddOns\WoWLander\Icon.tga
+## SavedVariablesPerCharacter: WoWLanderDB
+Layout.lua
+WoWLander.lua

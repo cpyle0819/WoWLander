@@ -1,0 +1,54 @@
+# WoWLander
+
+Shows your ZSA Moonlander on screen as your action bar in World of Warcraft: Forever.
+
+![WoWLander in game](docs/screenshot.png)
+
+## Features
+
+- Every key shows its label and the ability on it, using your own Moonlander layout
+- Shift-drag to pick up abilities, click to place or swap them, right-click to discard
+- Drop an ability on an empty key to bind it
+- Click a key to use its ability or open its panel, such as the map or spellbook
+- Blizzard's menu, bags and XP bar stay, without the extra action slots
+- Move and scale it in Edit Mode
+
+## Requirements
+
+- World of Warcraft: Forever on Windows
+- A ZSA Moonlander with a layout from [Oryx](https://configure.zsa.io)
+- [Keymapp](https://www.zsa.io/keymapp), with its API turned on in the settings (port 50051)
+- [PowerShell 7](https://aka.ms/powershell)
+
+Keymapp and PowerShell are only used by the helper, which reads the layout from your keyboard. Without it, WoWLander shows a standard QWERTY layout.
+
+## Install
+
+1. Download this repo (**Code > Download ZIP**) and unzip it.
+2. Copy the `WoWLander` folder into `World of Warcraft\_forever_\Interface\AddOns`.
+3. Plug in your Moonlander and open Keymapp.
+4. Run `helper\Play-WoWLander.cmd`. It syncs your layout and starts the game.
+
+Run it again whenever you flash a new layout. Otherwise you can start WoW as usual.
+
+### Helper options
+
+The helper uses the Oryx layer named `Game`, or your first layer if there isn't one. To use another layer or game folder:
+
+```
+Play-WoWLander.cmd -Layer "Gaming" -GameDir "D:\World of Warcraft\_forever_"
+```
+
+## Commands
+
+| Command | |
+|---|---|
+| `/wowlander off` | Bring back the default action bar |
+| `/wowlander on` | Show the keyboard |
+| `/wowlander reset` | Reset position and scale |
+| `/wowlander layout` | Show which layout is loaded |
+
+## Good to know
+
+- Abilities can't be moved during combat.
+- Movement and jump keys only work from the keyboard. They appear faded.
