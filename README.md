@@ -45,7 +45,7 @@ Play-WoWLander.cmd -Layer "Gaming" -GameDir "D:\World of Warcraft\_forever_"
 An optional add-on that sets up comfortable key bindings for Warriors. Copy the `WoWLander_Warrior` folder next to `WoWLander`, then turn on **Auto manage layout** under **Options > AddOns > WoWLander > WoWLander: Warrior**.
 
 - Replaces your current layout with one for each stance, and restores yours when you turn it off
-- Places new abilities as you learn them
+- Places new abilities as you learn them, including in the stances your talents open up (Vanguard puts Charge in Defensive Stance)
 - Works around your WASD keys, and keeps Tab, Space and B as they are
 - A and D strafe, the mouse wheel changes stance, and Shift + wheel zooms
 

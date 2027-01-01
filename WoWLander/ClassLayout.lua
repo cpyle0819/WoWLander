@@ -79,29 +79,54 @@ end
 local function lookup(known,name)
     return known[name] or (module.ids[name] and known[spellName(module.ids[name]) or ""])
 end
+-- Talents the player has committed points to, by spell ID. Talents don't
+-- appear in the spellbook, and points still being previewed don't count.
+local function readTalents()
+    local learned={}
+    local config=C_ClassTalents and C_ClassTalents.GetActiveConfigID()
+    local info=config and C_Traits.GetConfigInfo(config)
+    for _,tree in ipairs(info and info.treeIDs or {}) do
+        for _,id in ipairs(C_Traits.GetTreeNodes(tree)) do
+            local node=C_Traits.GetNodeInfo(config,id)
+            for _,entryID in ipairs(node and node.entryIDsWithCommittedRanks or {}) do
+                local entry=C_Traits.GetEntryInfo(config,entryID)
+                local talent=entry and entry.definitionID and C_Traits.GetDefinitionInfo(entry.definitionID)
+                if talent and talent.spellID then learned[talent.spellID]=true end
+            end
+        end
+    end
+    return learned
+end
 
 local function plan(known,order)
+    local talents=readTalents()
+    local function hasTalent(name)
+        local id=module.ids[name]
+        return talents[id] or C_SpellBook.IsSpellKnown(id)
+    end
     local keys=findKeys()
     local want,binds,where,chords,listed={},{},{},{},{}
     local function fill(entries,names,put)
-        local taken={}
-        for _,entry in ipairs(entries) do
-            local spell=lookup(known,entry[1])
-            if spell then listed[spell.name]=true end
-            if spell and not spell.passive and (not entry.needs or lookup(known,entry.needs)) then
-                local spot
-                for i=2,#entry do
-                    if not spot and keys[entry[i]] and not taken[entry[i]] then spot=entry[i] end
-                end
-                for _,name in ipairs(names) do
-                    if not spot and keys[name] and not taken[name] then spot=name end
-                end
-                if spot then
+        -- Preferred keys go first, so a fallback never takes one.
+        local taken,left={},{}
+        local function try(spell,spots,first)
+            for i=first,#spots do
+                local spot=spots[i]
+                if keys[spot] and not taken[spot] then
                     taken[spot]=true
                     put(spot,spell)
+                    return true
                 end
             end
         end
+        for _,entry in ipairs(entries) do
+            local spell=lookup(known,entry[1])
+            if spell then listed[spell.name]=true end
+            if spell and not spell.passive and (not entry.talent or hasTalent(entry.talent)) then
+                if not try(spell,entry,2) then left[#left+1]=spell end
+            end
+        end
+        for _,spell in ipairs(left) do try(spell,names,1) end
         return taken
     end
     local indexOf={}
@@ -127,7 +152,7 @@ local function plan(known,order)
             if want[base+indexOf[spot]]==nil then want[base+indexOf[spot]]=false end
         end
     end
-    local shared={}
+    local shared,overflow={},{}
     for _,entry in ipairs(module.shared) do shared[#shared+1]=entry end
     -- Learned abilities the class add-on doesn't know about still get a key.
     for _,name in ipairs(module.ignore) do
@@ -137,15 +162,19 @@ local function plan(known,order)
     for _,stance in ipairs(module.stances) do
         for _,entry in ipairs(stance.abilities) do
             local spell=lookup(known,entry[1])
-            if spell then listed[spell.name]=true end
+            if spell then
+                listed[spell.name]=true
+                if not where[spell.name] then overflow[spell.name]=true end
+            end
         end
     end
     for _,entry in ipairs(shared) do
         local spell=lookup(known,entry[1])
         if spell then listed[spell.name]=true end
     end
+    -- So do stance abilities that found no room in any stance.
     for _,name in ipairs(order) do
-        if known[name].class and not known[name].passive and not listed[name] then shared[#shared+1]={name} end
+        if known[name].class and not known[name].passive and (not listed[name] or overflow[name]) then shared[#shared+1]={name} end
     end
     local sharedIndex={}
     for i,name in ipairs(sharedKeys) do sharedIndex[name]=i end
@@ -322,7 +351,7 @@ function ns.UpdateClass()
     end)
 end
 local events=CreateFrame("Frame")
-for _,event in ipairs({"SPELLS_CHANGED","LEARNED_SPELL_IN_SKILL_LINE","PLAYER_LEVEL_CHANGED","PLAYER_TALENT_UPDATE"}) do events:RegisterEvent(event) end
+for _,event in ipairs({"SPELLS_CHANGED","LEARNED_SPELL_IN_SKILL_LINE","PLAYER_LEVEL_CHANGED","PLAYER_TALENT_UPDATE","TRAIT_CONFIG_UPDATED"}) do events:RegisterEvent(event) end
 events:SetScript("OnEvent",function()
     if state and state.auto then ns.UpdateClass() end
 end)

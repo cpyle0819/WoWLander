@@ -2,6 +2,8 @@
 -- order, so an upgrade like Mortal Strike takes the best key once learned and
 -- Heroic Strike moves to its second choice.
 --
+-- An entry with a talent is only placed once that talent is learned.
+--
 -- The same key does the same job in every stance:
 --   E main attack    Q get to or get hold of a target    R interrupt
 --   F reactive hit   C debuff     V slow or disarm       X area attack
@@ -21,6 +23,7 @@ WoWLander.RegisterClass("WARRIOR",{
             {"Rend","C"},
             {"Hamstring","V"},
             {"Thunder Clap","X"},
+            {"Spearing Strike","G"},
             {"Mocking Blow","G"},
             {"Retaliation","4"},
             {"Sunder Armor","G","4"}
@@ -37,8 +40,8 @@ WoWLander.RegisterClass("WARRIOR",{
             {"Disarm","V"},
             {"Thunder Clap","X"},
             {"Shield Wall","4"},
-            {"Charge","G",needs="Vanguard"},
-            {"Rend","G"}
+            {"Charge","G",talent="Vanguard"},
+            {"Rend","G","2"}
         }},
         {name="Berserker Stance",page=9,abilities={
             {"Bloodthirst","E"},{"Mortal Strike","E"},{"Shield Slam","E"},
@@ -58,7 +61,6 @@ WoWLander.RegisterClass("WARRIOR",{
         {"Battle Shout","T"},
         {"Cleave","Z"},
         {"Bloodrage","THUMB","S-E"},
-        {"Spearing Strike","5","S-F"},
         {"Slam","S-F"},
         {"Challenging Shout","S-Q"},
         {"Concussion Blow","S-R"},
@@ -88,6 +90,7 @@ WoWLander.RegisterClass("WARRIOR",{
         ["Concussion Blow"]=12809,["Piercing Howl"]=12323,["Demoralizing Shout"]=1160,
         ["Intimidating Shout"]=5246,["Last Stand"]=12975,["War Stomp"]=20549,["Blood Fury"]=20572,
         ["Will of the Forsaken"]=7744,Stoneform=20594,["Escape Artist"]=20589,Perception=20600,
+        ["Spearing Strike"]=1310222,Vanguard=1310317,
         Attack=6603
     }
 })
