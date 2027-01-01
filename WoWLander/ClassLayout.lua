@@ -105,7 +105,7 @@ local function plan(known,order)
         return talents[id] or C_SpellBook.IsSpellKnown(id)
     end
     local keys=findKeys()
-    local want,binds,where,chords,listed={},{},{},{},{}
+    local want,binds,where,listed={},{},{},{}
     local function fill(entries,names,put)
         -- Preferred keys go first, so a fallback never takes one.
         local taken,left={},{}
@@ -127,7 +127,6 @@ local function plan(known,order)
             end
         end
         for _,spell in ipairs(left) do try(spell,names,1) end
-        return taken
     end
     local indexOf={}
     for i,name in ipairs(stanceKeys) do indexOf[name]=i end
@@ -178,17 +177,14 @@ local function plan(known,order)
     end
     local sharedIndex={}
     for i,name in ipairs(sharedKeys) do sharedIndex[name]=i end
-    local taken=fill(shared,sharedKeys,function(spot,spell)
+    fill(shared,sharedKeys,function(spot,spell)
         local i=sharedIndex[spot]
         local bar=i<=12 and 1 or 2
         want[(bar==1 and 60 or 36)+i]=spell
         binds[keys[spot]]="MULTIACTIONBAR"..bar.."BUTTON"..(bar==1 and i or i-12)
         where[spell.name]=keys[spot]
     end)
-    for _,name in ipairs(sharedKeys) do
-        if taken[name] and name:sub(1,2)=="S-" then chords[#chords+1]=keys[name] end
-    end
-    return {want=want,binds=binds,where=where,chords=chords}
+    return {want=want,binds=binds,where=where}
 end
 
 -- Action slots. Whatever was there is saved the first time a slot is used.
@@ -285,10 +281,10 @@ function ns.BindClass()
     end
     -- Other keys would repeat the slots used above, so those go quiet.
     for _,b in ipairs(ns.buttons) do
-        if ns.Usable(b.key) and not current.binds[b.key] and not ns.cfg.slots[b.key] then
-            local command=GetBindingAction(b.key) or ""
+        if ns.Usable(b.base) and not current.binds[b.base] and not ns.cfg.slots[b.base] then
+            local command=GetBindingAction(b.base) or ""
             if command:match("^ACTIONBUTTON%d") or command:match("^MULTIACTIONBAR[12]BUTTON") then
-                SetOverrideBinding(owner,true,b.key,ns.idle)
+                SetOverrideBinding(owner,true,b.base,ns.idle)
             end
         end
     end
@@ -296,7 +292,6 @@ end
 local function show()
     wipe(ns.managed)
     for key in pairs(current and current.binds or {}) do ns.managed[key]=true end
-    ns.SetChords(current and current.chords or {})
     ns.BindCustom()
     ns.ui:UpdateMode()
 end

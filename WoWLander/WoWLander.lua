@@ -107,37 +107,91 @@ local function page()
     if bonus>0 then return bonus+6 end
     return GetActionBarPage() or 1
 end
-local function resolve(b)
-    b.initialized=false
-    local command=cfg.slots[b.key] and "" or binding(b.key)
-    b.index=tonumber(command:match("^ACTIONBUTTON(%d+)$"))
-    b.fixed=nil
-    local bar,num=command:match("^MULTIACTIONBAR(%d+)BUTTON(%d+)$")
-    local base=({60,48,24,36,144,156,168})[tonumber(bar)]
-    if base then b.fixed=base+tonumber(num) end
-    if not b.index and not b.fixed then b.fixed=cfg.slots[b.key] end
-    if b.driver then UnregisterStateDriver(b,"page") b.driver=nil end
-    if b.index then
-        b:SetAttribute("_onstate-page","self:SetAttribute('action',(tonumber(newstate)-1)*12+"..b.index..")")
-        b:SetAttribute("action",(page()-1)*12+b.index)
-        RegisterStateDriver(b,"page","[bonusbar:1] 7; [bonusbar:2] 8; [bonusbar:3] 9; [bonusbar:4] 10; [bar:2] 2; [bar:3] 3; [bar:4] 4; [bar:5] 5; [bar:6] 6; 1")
-        b.driver=true
-    else
-        b:SetAttribute("action",b.fixed)
+-- Modifier layers. Every key has one action per combination of Alt, Ctrl and
+-- Shift. All of them are worked out ahead of time, because buttons can't be
+-- changed in combat. The names follow the order WoW uses in bindings.
+local layerNames={"","SHIFT-","CTRL-","ALT-","CTRL-SHIFT-","ALT-SHIFT-","ALT-CTRL-","ALT-CTRL-SHIFT-"}
+local visible=""
+local function withMods(layer,key)
+    if layer=="" then return key end
+    local has={}
+    for mod in layer:gmatch("%u+") do has[mod]=true end
+    while true do
+        local mod,rest=key:match("^(%u+)%-(.+)$")
+        if mod~="ALT" and mod~="CTRL" and mod~="SHIFT" then break end
+        has[mod]=true
+        key=rest
     end
+    return (has.ALT and "ALT-" or "")..(has.CTRL and "CTRL-" or "")..(has.SHIFT and "SHIFT-" or "")..key
+end
+-- What a key does when nothing is stripped from it.
+local function lookup(key)
+    local entry={key=key,source=key,fixed=cfg.slots[key]}
+    entry.command=entry.fixed and "" or binding(key)
+    entry.index=tonumber(entry.command:match("^ACTIONBUTTON(%d+)$"))
+    local bar,num=entry.command:match("^MULTIACTIONBAR(%d+)BUTTON(%d+)$")
+    local base=({60,48,24,36,144,156,168})[tonumber(bar)]
+    if base then entry.fixed=base+tonumber(num) end
+    return entry
+end
+-- A combination without a binding does what it would do with fewer modifiers
+-- held. The game decides which ones it ignores.
+local function within(name,layer)
+    for mod in name:gmatch("%u+") do
+        if not layer:find(mod,1,true) then return false end
+    end
+    return true
+end
+local function inherit(entry,layers,layer)
+    local actual=C_KeyBindings and C_KeyBindings.GetBindingByKey and C_KeyBindings.GetBindingByKey(entry.key)
+    local from=layers[""]
+    if actual then
+        for _,name in ipairs(layerNames) do
+            local other=layers[name]
+            if name~="" and other and not other.inherited and within(name,layer) and GetBindingAction(other.key,true)==actual then from=other end
+        end
+    end
+    return {key=entry.key,source=from.source,fixed=from.fixed,index=from.index,command=from.command,inherited=true,from=from}
+end
+local function setAttribute(b,name,value)
+    if b.set[name]==value then return end
+    b.set[name]=value
+    b:SetAttribute(name,value)
 end
 local function slotFor(b)
     if b.fixed then return b.fixed end
     if b.index then return (page()-1)*12+b.index end
 end
+local function showLayer(b)
+    local entry=b.layers[visible]
+    b.key,b.source,b.index,b.fixed,b.command,b.inherited=entry.key,entry.source,entry.index,entry.fixed,entry.command,entry.inherited
+    b.runs=(entry.from or entry).runs
+    b.initialized=false
+    b:SetAlpha(entry.faded and .4 or 1)
+end
 local reserved={STRAFELEFT=1,STRAFERIGHT=1,MOVEFORWARD=1,MOVEBACKWARD=1,TURNLEFT=1,TURNRIGHT=1,JUMP=1,TOGGLEGAMEMENU=1,OPENCHAT=1}
 local unusable={SHIFT=1,CTRL=1,ALT=1,LCTRL=1,RCTRL=1,LSHIFT=1,RSHIFT=1,LALT=1,RALT=1,Win=1,RWIN=1,Hyper=1,Caps=1,CAPSLOCK=1,Macro=1,None=1}
 function ns.Usable(key)
-    return key and key~="" and not unusable[key] and not key:match("^L%d+$") and not key:find("WIN%-")
+    if not key then return false end
+    for _,mod in ipairs({"ALT","CTRL","SHIFT"}) do key=key:gsub("^"..mod.."%-(.)","%1") end
+    return key~="" and not unusable[key] and not key:match("^L%d+$") and not key:find("WIN%-")
 end
-local function canAssign(key)
-    if not ns.Usable(key) then return false end
-    return not reserved[binding(key)]
+local function canAssign(key,command)
+    return ns.Usable(key) and not reserved[command]
+end
+local function resolve(b)
+    local layers={}
+    for _,name in ipairs(layerNames) do
+        local entry=lookup(withMods(name,b.base))
+        if name~="" and not entry.index and not entry.fixed and entry.command=="" then
+            entry=inherit(entry,layers,name)
+        end
+        local ok=canAssign(entry.key,entry.command)
+        if name=="" then entry.faded=not (entry.index or entry.fixed or ok)
+        else entry.faded=entry.inherited or not (entry.index or entry.fixed or ok) end
+        layers[name]=entry
+    end
+    b.layers=layers
 end
 -- Clicking a key without an action runs its binding. Secure clicks and macros
 -- come first because they also work in combat.
@@ -151,24 +205,56 @@ local function runnable(command)
     end
     return false
 end
+local function setLayerAction(b,name,entry)
+    -- Modified attributes look like "shift-type*". Without one, the secure
+    -- template falls back to the plain attribute, like the key itself does.
+    local prefix,suffix=name:lower(),name=="" and "" or "*"
+    local kind,action,frame,macro
+    if not (entry.inherited and entry.from==b.layers[""]) then
+        if entry.index or entry.fixed then
+            kind,action="action",entry.fixed or (page()-1)*12+entry.index
+        else
+            frame=clicks[entry.command] and _G[clicks[entry.command]]
+            if entry.command=="TOGGLEWORLDMAP" then frame=MinimapCluster and MinimapCluster.ZoneTextButton end
+            macro=macros[entry.command]
+            -- An empty type stops a layer from using the plain key's action.
+            kind=frame and "click" or macro and "macro" or name~="" and "" or nil
+            entry.runs=not frame and not macro and entry.command~=""
+        end
+    end
+    setAttribute(b,prefix.."type"..suffix,kind)
+    setAttribute(b,prefix.."clickbutton"..suffix,frame)
+    setAttribute(b,prefix.."macrotext"..suffix,macro)
+    if not entry.index then setAttribute(b,prefix.."action"..suffix,action) return end
+    -- The stance driver changes these too, so they are always written.
+    b:SetAttribute(prefix.."action"..suffix,action)
+    b.set[prefix.."action"..suffix]=nil
+    return "self:SetAttribute('"..prefix.."action"..suffix.."',p+"..entry.index..")"
+end
 local function setAction(b)
-    b.command=nil
-    if slotFor(b) then return b:SetAttribute("type","action") end
-    local command=binding(b.key)
-    local frame=clicks[command] and _G[clicks[command]]
-    if command=="TOGGLEWORLDMAP" then frame=MinimapCluster and MinimapCluster.ZoneTextButton end
-    if frame then
-        b:SetAttribute("clickbutton",frame)
-        b:SetAttribute("type","click")
-    elseif macros[command] then
-        b:SetAttribute("macrotext",macros[command])
-        b:SetAttribute("type","macro")
-    else
-        b:SetAttribute("type",nil)
-        if command~="" then b.command=command end
+    local paged={}
+    for _,name in ipairs(layerNames) do
+        paged[#paged+1]=setLayerAction(b,name,b.layers[name])
+    end
+    if #paged>0 then
+        setAttribute(b,"_onstate-page","local p=(tonumber(newstate)-1)*12 "..table.concat(paged," "))
+        if not b.driver then
+            RegisterStateDriver(b,"page","[bonusbar:1] 7; [bonusbar:2] 8; [bonusbar:3] 9; [bonusbar:4] 10; [bar:2] 2; [bar:3] 3; [bar:4] 4; [bar:5] 5; [bar:6] 6; 1")
+            b.driver=true
+        end
+    elseif b.driver then
+        UnregisterStateDriver(b,"page")
+        b.driver=nil
+    end
+end
+-- Turns a key's click off for the length of one edit.
+local function blockAction(b)
+    for _,name in ipairs(layerNames) do
+        setAttribute(b,name=="" and "type" or name:lower().."type*",name~="" and "" or nil)
     end
 end
 local function runCommand(b)
+    if not b.runs then return end
     if runnable(b.command) then
         if not InCombatLockdown() then RunBinding(b.command) end
     else
@@ -204,7 +290,7 @@ local function refreshButton(b)
         b.cool:Clear()
         b.glow:Hide()
         if not slot then
-            b.caption:SetText(movement[binding(b.key)] or "")
+            b.caption:SetText(movement[b.command] or "")
             fit(b.caption,10,36)
         end
     end
@@ -220,11 +306,20 @@ local function tip(b)
     GameTooltip:SetAction(slot)
     GameTooltip:Show()
 end
--- Mouse editing follows Blizzard's action buttons. Shift picks an action up,
--- left click or release places or swaps it, right click discards it.
-local function canPickup()
-    return IsModifiedClick("PICKUPACTION") or GetCVar("lockActionBars")=="0"
+-- The layer follows the held modifiers, except while typing.
+local function updateLayer()
+    local typing=GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+    local held=typing and "" or (IsAltKeyDown() and "ALT-" or "")..(IsControlKeyDown() and "CTRL-" or "")..(IsShiftKeyDown() and "SHIFT-" or "")
+    if held==visible then return end
+    visible=held
+    for _,b in ipairs(buttons) do
+        showLayer(b)
+        refreshButton(b)
+        if GameTooltip:IsOwned(b) then tip(b) end
+    end
 end
+-- Mouse editing. Dragging picks an action up, left click or release places or
+-- swaps it, right click discards it. All of it applies to the visible layer.
 local function changed(b)
     refresh()
     if b:IsMouseOver() then tip(b) end
@@ -236,40 +331,52 @@ local function bindCustom()
     if InCombatLockdown() then return end
     ClearOverrideBindings(customKeys)
     if cfg.enabled then
+        local done={}
         for _,b in ipairs(buttons) do
-            if cfg.slots[b.key] and b.fixed==cfg.slots[b.key] then
-                SetOverrideBinding(customKeys,true,b.key,"CLICK "..b:GetName()..":Keybind")
+            for name,entry in pairs(b.layers) do
+                local slot=cfg.slots[entry.key]
+                if slot and not done[entry.key] then
+                    done[entry.key]=true
+                    -- A click name per layer, so the action stays the same if
+                    -- a modifier is let go before the key.
+                    local click=name=="" and "Keybind" or name:gsub("%-","")
+                    setAttribute(b,"*type-"..click,"action")
+                    setAttribute(b,"*action-"..click,slot)
+                    SetOverrideBinding(customKeys,true,entry.key,"CLICK "..b:GetName()..":"..click)
+                end
             end
         end
     end
     ns.BindClass()
 end
 ns.BindCustom=bindCustom
-local function managed(b)
-    if not ns.managed[b.key] then return false end
+local function managed(key)
+    if not ns.managed[key] then return false end
     UIErrorsFrame:AddMessage("Auto layout manages this key.",1,.1,.1)
     return true
 end
 local function pickUp(b)
     local slot=slotFor(b)
-    if InCombatLockdown() or GetCursorInfo() or not slot or not HasAction(slot) or managed(b) then return end
+    if InCombatLockdown() or GetCursorInfo() or not slot or not HasAction(slot) or managed(b.source) then return end
     PickupAction(slot)
-    if cfg.slots[b.key]==slot then
-        cfg.slots[b.key]=nil
+    if cfg.slots[b.source]==slot then
+        cfg.slots[b.source]=nil
         ui:UpdateMode()
         bindCustom()
     end
     changed(b)
 end
 local function assign(b)
-    if not canAssign(b.key) then
+    if not canAssign(b.key,b.command) then
         UIErrorsFrame:AddMessage("That key is reserved and can't hold an action.",1,.1,.1)
         return
     end
     local used={}
     for _,other in ipairs(buttons) do
-        local slot=slotFor(other)
-        if slot then used[slot]=true end
+        for _,entry in pairs(other.layers) do
+            if entry.fixed then used[entry.fixed]=true end
+            if entry.index then used[(page()-1)*12+entry.index]=true end
+        end
     end
     for _,slot in pairs(cfg.slots) do used[slot]=true end
     for _,range in ipairs({{145,180},{25,48},{13,24}}) do
@@ -293,9 +400,10 @@ local function justPlaced() return placedAt and GetTime()-placedAt<.1 end
 local function place(b)
     if InCombatLockdown() or not GetCursorInfo() then return end
     -- A release can raise both a click and a drop. The second would undo a swap.
-    if justPlaced() or managed(b) then return end
+    if justPlaced() or managed(b.key) then return end
     placedAt=GetTime()
-    local slot=slotFor(b)
+    -- An action shown from another layer stays where it is.
+    local slot=not b.inherited and slotFor(b)
     if slot then PlaceAction(slot) else assign(b) end
     changed(b)
 end
@@ -304,20 +412,20 @@ end
 local function preClick(b,mouse,down)
     -- Key presses arrive as "Keybind" and always just use the action.
     if InCombatLockdown() or (mouse~="LeftButton" and mouse~="RightButton") then return end
+    updateLayer()
     if down then
         b.dragged=nil
         b.carrying=nil
-        b.armed=mouse=="LeftButton" and IsModifiedClick("PICKUPACTION")
     end
     if GetCursorInfo() then b.carrying=true end
-    if b.carrying or b.dragged or b.armed then
+    if b.carrying or b.dragged then
         b.editing=true
-        b:SetAttribute("type",nil)
+        blockAction(b)
     end
 end
 local function postClick(b,mouse,down)
     if not b.editing then
-        if mouse=="LeftButton" and not down and b.command then runCommand(b) end
+        if mouse=="LeftButton" and not down then runCommand(b) end
         return
     end
     b.editing=nil
@@ -327,8 +435,6 @@ local function postClick(b,mouse,down)
     if GetCursorInfo() then
         if mouse=="RightButton" then ClearCursor() changed(b)
         elseif mouse=="LeftButton" then place(b) end
-    elseif b.armed and not b.dragged and not b.carrying and not justPlaced() then
-        pickUp(b)
     end
 end
 local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PAGEUP="PgUp",PAGEDOWN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
@@ -345,7 +451,7 @@ local function makeKey(key,x,y)
     local b=CreateFrame("Button","WoWLanderKey"..(#buttons+1),ui,"SecureActionButtonTemplate,SecureHandlerStateTemplate")
     b:SetSize(40,40)
     b:SetPoint("TOPLEFT",x,-y)
-    b.key=key
+    b.key,b.base,b.set=key,key,{}
     local inside=box(b,"BORDER",.045,.039,.033,.79)
     b.inside=inside
     inside:ClearAllPoints()
@@ -395,11 +501,14 @@ local function makeKey(key,x,y)
     b:RegisterForClicks("AnyUp","AnyDown")
     b:RegisterForDrag("LeftButton")
     b:SetScript("OnDragStart",function(self)
-        if not canPickup() then return end
+        updateLayer()
         self.dragged=true
         pickUp(self)
     end)
-    b:SetScript("OnReceiveDrag",place)
+    b:SetScript("OnReceiveDrag",function(self)
+        updateLayer()
+        place(self)
+    end)
     b:SetScript("PreClick",preClick)
     b:SetScript("PostClick",postClick)
     table.insert(buttons,b)
@@ -549,31 +658,6 @@ local function watchKeys()
         if watch and watch.names and not used[watch.names[1]] then table.insert(entry[1].watch,watch) end
     end
 end
--- Shift combinations have no key of their own, so they sit between the halves,
--- filled from the bottom row up.
-local chords={}
-function ns.SetChords(list)
-    for i=1,math.max(#list,#chords) do
-        local b,key=chords[i],list[i]
-        if not b then
-            makeKey(key,0,0)
-            b=buttons[#buttons]
-            chords[i]=b
-        end
-        b.key=key or "None"
-        b.watch={readCode(b.key)}
-        setLabel(b,b.key)
-        if key then
-            local first=#list<=3 and #list or 3
-            local row=i<=first and 0 or math.ceil((i-first)/5)
-            local count=row==0 and first or math.min(5,#list-first-(row-1)*5)
-            local col=row==0 and i or (i-first-1)%5+1
-            b:ClearAllPoints()
-            b:SetPoint("TOPLEFT",424-count*21.5+(col-1)*43,-(216-row*44))
-        end
-        b:SetShown(key~=nil)
-    end
-end
 local hyperMods={LCTRL=true,LSHIFT=true,LALT=true}
 local function isPressed(watch,hyper)
     if watch.hyper then return hyper end
@@ -585,6 +669,8 @@ local function isPressed(watch,hyper)
     end
     return false
 end
+-- Checked every frame, since a modifier released outside the game sends no event.
+CreateFrame("Frame",nil,ui):SetScript("OnUpdate",updateLayer)
 local watcher=CreateFrame("Frame",nil,ui)
 watcher:Hide()
 watcher:SetScript("OnUpdate",function()
@@ -773,7 +859,7 @@ function ui:UpdateMode()
     for _,b in ipairs(buttons) do
         resolve(b)
         setAction(b)
-        b:SetAlpha((slotFor(b) or canAssign(b.key)) and 1 or .4)
+        showLayer(b)
     end
     ui:Show()
     refresh()
@@ -952,6 +1038,7 @@ SlashCmdList.WOWLANDER=function(cmd)
     ns.UpdateClass()
     if editing then editMode(true) end
 end
+local queued
 local events=CreateFrame("Frame")
 for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
     events:RegisterEvent(ev)
@@ -985,8 +1072,13 @@ events:SetScript("OnEvent",function(self,event)
             editing=was
         end
     end
-    if (event=="UPDATE_BINDINGS" or event=="UI_SCALE_CHANGED" or event=="EDIT_MODE_LAYOUTS_UPDATED" or event=="DISPLAY_SIZE_CHANGED") and cfg and not InCombatLockdown() then
-        ui:UpdateMode()
+    if (event=="UPDATE_BINDINGS" or event=="UI_SCALE_CHANGED" or event=="EDIT_MODE_LAYOUTS_UPDATED" or event=="DISPLAY_SIZE_CHANGED") and cfg and not queued then
+        -- Binding changes come in bursts.
+        queued=true
+        C_Timer.After(0,function()
+            queued=false
+            ui:UpdateMode()
+        end)
     end
     if ui:IsShown() then
         refresh()
