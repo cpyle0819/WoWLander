@@ -11,6 +11,7 @@ Shows your ZSA Moonlander on screen as your action bar in World of Warcraft: For
 - Drop an ability on an empty key to bind it
 - Click a key to use its ability or open its panel, such as the map or spellbook
 - Blizzard's menu, bags and XP bar stay, without the extra action slots
+- Keys light up gold while pressed (turn off under **Options > AddOns > WoWLander**)
 - Move and scale it in Edit Mode
 
 ## Requirements

@@ -40,7 +40,7 @@ end
 -- are one-based. Only ordinary WoW key chords participate in bindings.
 local aliases={
     EQUAL="=",MINUS="-",BSPC="BACKSPACE",BSLS=string.char(92),SCLN=";",
-    QUOTE="'",COMMA=",",DOT=".",SLASH="/",LBRC="[",RBRC="]",GRAVE=string.char(96),
+    QUOTE="'",COMMA=",",DOT=".",SLASH="/",LBRC="[",RBRC="]",GRAVE=string.char(96),PGUP="PAGEUP",PGDN="PAGEDOWN",
     LEFT_CTRL="CTRL",RIGHT_CTRL="CTRL",LEFT_SHIFT="SHIFT",RIGHT_SHIFT="SHIFT",
     LEFT_ALT="ALT",RIGHT_ALT="ALT",LEFT_GUI="Win",RIGHT_GUI="Win",
     ALL_T="Hyper",CW_TOGG="Caps",NONE="None",KC_NO="None",MACRO="Macro"
@@ -346,7 +346,7 @@ local function makeKey(key,x,y,index,fixed)
     local keyText=label(legend,11,"TOPRIGHT",-3,-2)
     keyText:SetTextColor(.95,.95,.95)
     keyText:SetShadowOffset(1,-1)
-    local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PGUP="PgUp",PGDN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
+    local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PAGEUP="PgUp",PAGEDOWN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
     local mods,base="",key
     while base:match("^%u+%-.") do
         mods=mods..base:sub(1,1).."+"
@@ -355,6 +355,22 @@ local function makeKey(key,x,y,index,fixed)
     keyText:SetText(mods..(short[base] or base))
     fit(keyText,11,34)
     b.keyText=keyText
+    -- Kept out of the button's own alpha so faded keys light up fully.
+    b.press=CreateFrame("Frame",nil,b)
+    b.press:SetFrameLevel(b.cool:GetFrameLevel()+1)
+    b.press:SetIgnoreParentAlpha(true)
+    b.press:SetAllPoints()
+    b.press:Hide()
+    b.press.art={}
+    for i=1,2 do
+        local t=b.press:CreateTexture(nil,"OVERLAY")
+        t:SetTexture("Interface/Buttons/ButtonHilight-Square")
+        t:SetAllPoints()
+        t:SetBlendMode("ADD")
+        t:SetDesaturated(true)
+        t:SetVertexColor(1,.76,.15)
+        b.press.art[i]=t
+    end
     b.count=label(legend,11,"BOTTOMRIGHT",-2,2)
     b.caption=label(legend,10,"BOTTOM",0,4)
     b.caption:SetTextColor(.76,.73,.65)
@@ -383,6 +399,14 @@ local function tilt(b,angle,up,down)
         if text.SetRotation then text:SetRotation(a) end
     end
 end
+local function shapePress(b,w,h,angle)
+    for _,t in ipairs(b.press.art) do
+        t:ClearAllPoints()
+        t:SetPoint("CENTER")
+        t:SetSize(w,h)
+        t:SetRotation(math.rad(angle))
+    end
+end
 local function thumb(key,x,y,angle,shared)
     makeKey(key,x-19,y-19,nil,shared[key])
     local b=buttons[#buttons]
@@ -394,6 +418,7 @@ local function thumb(key,x,y,angle,shared)
     b.inside:SetSize(38,68)
     b.inside:SetRotation(math.rad(angle))
     tilt(b,angle,25,25)
+    shapePress(b,38,68,angle)
 end
 local function build()
     local main,shared=preset and preset.main or {},preset and preset.shared or {}
@@ -455,6 +480,7 @@ local function build()
         b.inside:SetSize(71,35)
         b.inside:SetRotation(math.rad(i==1 and -30 or 30))
         tilt(b,i==1 and -30 or 30,9,9)
+        shapePress(b,71,35,i==1 and -30 or 30)
     end
     -- Modified actions stay available even when no physical key emits the chord.
     if physical and preset and preset.active() then
@@ -464,6 +490,105 @@ local function build()
             if not found then makeKey(key,382+(i-1)*43,216,nil,shared[key]) end
         end
     end
+end
+-- Press highlighting reads key state every frame instead of listening for key
+-- events, so it never gets between the keyboard and its bindings.
+local physicalMods={LEFT_CTRL="LCTRL",RIGHT_CTRL="RCTRL",LEFT_SHIFT="LSHIFT",RIGHT_SHIFT="RSHIFT",LEFT_ALT="LALT",RIGHT_ALT="RALT"}
+local eitherSide={CTRL={"LCTRL","RCTRL"},SHIFT={"LSHIFT","RSHIFT"},ALT={"LALT","RALT"}}
+local modDown={CTRL=IsControlKeyDown,SHIFT=IsShiftKeyDown,ALT=IsAltKeyDown}
+local hyperKey
+-- Turn a key name or Oryx code into something IsKeyDown understands. Windows,
+-- layer and macro keys return nil because WoW never sees them.
+local function readCode(code)
+    local mods={}
+    while code:match("^%u+%-.") do
+        local mod=code:match("^%u+")
+        if not modDown[mod] then return end
+        mods[#mods+1]=mod
+        code=code:gsub("^%u+%-","",1)
+    end
+    local raw=code:gsub("^KC_","")
+    local name=physicalMods[raw] or aliases[raw] or raw
+    if name=="Hyper" then return {hyper=true} end
+    if name=="" or name=="Win" or name=="RWIN" or name=="Caps" or name=="Macro" or name=="None" or name:match("^L%d+$") then return end
+    local names=eitherSide[name] or {name}
+    for _,n in ipairs(names) do
+        if not pcall(IsKeyDown,n) then return end
+    end
+    return {names=names,mods=mods}
+end
+local function watchKeys()
+    local data=profile() and WoWLanderLayout.keys
+    local used,held={},{}
+    hyperKey=false
+    for i,b in ipairs(buttons) do
+        -- Buttons are built row by row, then thumbs. Oryx counts per half.
+        local pos=i
+        if i>32 and i<=64 then pos=i+4 elseif i>64 then pos=({34,35,36,70,71,72,33,69})[i-64] end
+        local pair=data and pos and data[pos]
+        local code=pair and (pair[1]~="" and pair[1] or pair[2]) or b.key
+        local watch=readCode(code)
+        b.watch={watch}
+        if watch and watch.hyper then hyperKey=true end
+        if watch and watch.names then
+            for _,n in ipairs(watch.names) do used[n]=true end
+        end
+        if pair and pair[1]~="" and pair[2]~="" then held[#held+1]={b,pair[2]} end
+    end
+    -- A key's hold action also lights it, unless a dedicated key sends the
+    -- same thing. WoW can't tell those two apart.
+    for _,entry in ipairs(held) do
+        local watch=readCode(entry[2])
+        if watch and watch.names and not used[watch.names[1]] then table.insert(entry[1].watch,watch) end
+    end
+end
+local hyperMods={LCTRL=true,LSHIFT=true,LALT=true}
+local function isPressed(watch,hyper)
+    if watch.hyper then return hyper end
+    for _,mod in ipairs(watch.mods) do
+        if not modDown[mod]() then return false end
+    end
+    for _,name in ipairs(watch.names) do
+        if IsKeyDown(name) and not (hyper and hyperMods[name]) then return true end
+    end
+    return false
+end
+local watcher=CreateFrame("Frame",nil,ui)
+watcher:Hide()
+watcher:SetScript("OnUpdate",function()
+    local typing=GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+    -- Hyper arrives as these three together.
+    local hyper=hyperKey and not typing and IsKeyDown("LCTRL") and IsKeyDown("LSHIFT") and IsKeyDown("LALT")
+    for _,b in ipairs(buttons) do
+        local on=b:GetButtonState()=="PUSHED"
+        if not on and not typing then
+            for _,watch in ipairs(b.watch) do
+                if isPressed(watch,hyper) then on=true break end
+            end
+        end
+        if on~=b.lit then
+            b.lit=on
+            b.press:SetShown(on)
+        end
+    end
+end)
+watcher:SetScript("OnHide",function()
+    for _,b in ipairs(buttons) do
+        b.lit=false
+        b.press:Hide()
+    end
+end)
+local function registerOptions()
+    if not Settings or not Settings.RegisterVerticalLayoutCategory then return end
+    local category=Settings.RegisterVerticalLayoutCategory("WoWLander")
+    local setting=Settings.RegisterProxySetting(category,"WOWLANDER_HIGHLIGHT",Settings.VarType.Boolean,"Highlight pressed keys",true,
+        function() return cfg.highlight~=false end,
+        function(value)
+            cfg.highlight=value
+            watcher:SetShown(value)
+        end)
+    Settings.CreateCheckbox(category,setting,"Show a gold border on each key while it is pressed.")
+    Settings.RegisterAddOnCategory(category)
 end
 local function stock(show)
     local function fade(frame,alpha)
@@ -605,7 +730,11 @@ function ui:UpdateMode()
         expandBar()
         return
     end
-    if #buttons==0 then build() end
+    if #buttons==0 then
+        build()
+        watchKeys()
+    end
+    watcher:SetShown(cfg.highlight~=false)
     if editing then expandBar() else compactBar() end
     position()
     for _,b in ipairs(buttons) do
@@ -796,8 +925,10 @@ end
 events:SetScript("OnEvent",function(self,event)
     if event=="PLAYER_ENTERING_WORLD" then
         WoWLanderDB=WoWLanderDB or {enabled=true}
+        local first=not cfg
         cfg=WoWLanderDB
         cfg.slots=cfg.slots or {}
+        if first then registerOptions() end
         ui:UpdateMode()
         bindCustom()
     elseif event=="PLAYER_REGEN_ENABLED" then
