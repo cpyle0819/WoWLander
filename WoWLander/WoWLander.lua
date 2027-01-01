@@ -20,7 +20,9 @@ local function box(parent,layer,r,g,b,a)
     return t
 end
 -- SLUG draws glyphs as vectors, which keeps small and rotated text sharp.
+-- Its outline draws stray lines on rotated text, which gets a shadow instead.
 local function setFont(f,size)
+    if f.tilted and f:SetFont(STANDARD_TEXT_FONT,size,"SLUG") then return end
     if not f:SetFont(STANDARD_TEXT_FONT,size,"OUTLINE, SLUG") then f:SetFont(STANDARD_TEXT_FONT,size,"OUTLINE") end
 end
 local function label(parent,size,point,x,y)
@@ -513,47 +515,38 @@ local function makeKey(key,x,y)
     b:SetScript("PostClick",postClick)
     table.insert(buttons,b)
 end
--- Turn a thumb key's icon and text to match the key. Text is spaced along the
--- tilted axis.
-local function tilt(b,angle,up,down)
+-- Thumb keys are regular keys, turned as a whole around their center.
+local function tilt(b,angle)
     local a=math.rad(angle)
-    for text,distance in pairs({[b.keyText]=up,[b.caption]=-down}) do
+    for _,t in ipairs({b.inside,b.icon,b.rim,b.glow,b.press.art[1],b.press.art[2],b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
+    local function turn(text,size,x,y)
+        text.tilted=true
+        setFont(text,size)
+        text:SetShadowColor(0,0,0,1)
+        text:SetShadowOffset(1,-1)
         text:ClearAllPoints()
-        text:SetPoint("CENTER",b,"CENTER",-math.sin(a)*distance,math.cos(a)*distance)
+        text:SetPoint("CENTER",b,"CENTER",x*math.cos(a)-y*math.sin(a),x*math.sin(a)+y*math.cos(a))
         if text.SetRotation then text:SetRotation(a) end
     end
-    b.icon:ClearAllPoints()
-    b.icon:SetPoint("CENTER")
-    b.icon:SetSize(33,33)
-    for _,t in ipairs({b.icon,b.glow,b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
-    -- The stack count keeps to the icon's bottom right corner.
-    b.count:ClearAllPoints()
-    b.count:SetPoint("CENTER",b,"CENTER",10*math.cos(a)+10*math.sin(a),10*math.sin(a)-10*math.cos(a))
-    if b.count.SetRotation then b.count:SetRotation(a) end
+    -- Measured after the font is set, so the label ends at the right edge.
+    b.keyText.tilted=true
+    setLabel(b,b.base)
+    local size=select(2,b.keyText:GetFont()) or 11
+    turn(b.keyText,size,17-b.keyText:GetStringWidth()/2,12)
+    turn(b.caption,10,0,-11)
+    turn(b.count,11,11,-11)
     -- A cooldown sweep can't be turned, but a round one looks right at any angle.
     b.cool:SetSwipeTexture("Interface/CharacterFrame/TempPortraitAlphaMask",0,0,0,.8)
     b.cool:SetUseCircularEdge(true)
 end
-local function shapePress(b,w,h,angle)
-    for _,t in ipairs(b.press.art) do
-        t:ClearAllPoints()
-        t:SetPoint("CENTER")
-        t:SetSize(w,h)
-        t:SetRotation(math.rad(angle))
-    end
-end
-local function thumb(key,x,y,angle)
-    makeKey(key,x-19,y-19)
-    local b=buttons[#buttons]
-    b:SetSize(38,38)
-    b.isThumb=true
-    b.rim:SetAlpha(0)
-    b.inside:ClearAllPoints()
-    b.inside:SetPoint("CENTER")
-    b.inside:SetSize(38,68)
-    b.inside:SetRotation(math.rad(angle))
-    tilt(b,angle,25,25)
-    shapePress(b,38,68,angle)
+-- Placed by distance along and above the left cluster's tilted row, measured
+-- from its middle key. The right cluster is a mirror image.
+local function thumb(key,right,along,above)
+    local a=math.rad(30)
+    local x=302+along*math.cos(a)+above*math.sin(a)
+    local y=290+along*math.sin(a)-above*math.cos(a)
+    makeKey(key,(right and 846-x or x)-20,y-20)
+    tilt(buttons[#buttons],right and 30 or -30)
 end
 local function build()
     local physical=profile()
@@ -597,25 +590,14 @@ local function build()
         end
     end
     local layout=physical or {[33]="None",[34]="SPACE",[35]="BACKSPACE",[36]="ALT",[69]="ESCAPE",[70]="ALT",[71]="TAB",[72]="ENTER"}
-    thumb(layout[34],263,274,-30)
-    thumb(layout[35],302,297,-30)
-    thumb(layout[36],341,320,-30)
-    thumb(layout[70],505,320,30)
-    thumb(layout[71],544,297,30)
-    thumb(layout[72],583,274,30)
-    for i,key in ipairs({layout[33],layout[69]}) do
-        local x=i==1 and 318 or 528
-        makeKey(key,x-19,216)
-        local b=buttons[#buttons]
-        b.isThumb=true
-        b.rim:SetAlpha(0)
-        b.inside:ClearAllPoints()
-        b.inside:SetPoint("CENTER")
-        b.inside:SetSize(71,35)
-        b.inside:SetRotation(math.rad(i==1 and -30 or 30))
-        tilt(b,i==1 and -30 or 30,9,9)
-        shapePress(b,71,35,i==1 and -30 or 30)
-    end
+    thumb(layout[34],false,-43,0)
+    thumb(layout[35],false,0,0)
+    thumb(layout[36],false,43,0)
+    thumb(layout[70],true,43,0)
+    thumb(layout[71],true,0,0)
+    thumb(layout[72],true,-43,0)
+    thumb(layout[33],false,-21.5,44)
+    thumb(layout[69],true,-21.5,44)
     ns.left=left
     ns.thumbs={layout[34],layout[35],layout[36]}
 end
