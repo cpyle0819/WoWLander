@@ -275,22 +275,26 @@ local function refreshButton(b)
     b.caption:SetText("")
     b.count:SetText("")
     if icon then
-        local n=GetActionCount(slot)
-        if n and n>1 then b.count:SetText(n) end
-        local start,duration,enabled=GetActionCooldown(slot)
-        if start and duration and duration>0 and enabled~=0 then
-            b.cool:SetCooldown(start,duration)
-        else
-            b.cool:Clear()
-        end
-        local usable,power=IsUsableAction(slot)
+        local usable,power=C_ActionBar.IsUsableAction(slot)
         if usable then b.icon:SetVertexColor(1,1,1)
         elseif power then b.icon:SetVertexColor(.5,.65,1)
         else b.icon:SetVertexColor(.48,.48,.48) end
         b.glow:SetShown(IsCurrentAction(slot) or IsAutoRepeatAction(slot))
+        local kind,id,sub=GetActionInfo(slot)
+        local spell=(kind=="spell" or kind=="macro" and sub=="spell") and id
+        b.alert:SetShown(spell and C_SpellActivationOverlay.IsSpellOverlayed(spell) or false)
+        -- Times and counts are secret in combat. They can be passed on to the
+        -- widgets, but comparing them is an error.
+        b.count:SetText(C_ActionBar.GetActionDisplayCount(slot))
+        if C_ActionBar.GetActionCooldown(slot).isActive then
+            b.cool:SetCooldownFromDurationObject(C_ActionBar.GetActionCooldownDuration(slot))
+        else
+            b.cool:Clear()
+        end
     else
         b.cool:Clear()
         b.glow:Hide()
+        b.alert:Hide()
         if not slot then
             b.caption:SetText(movement[b.command] or "")
             fit(b.caption,10,36)
@@ -467,11 +471,27 @@ local function makeKey(key,x,y)
     b.glow=art(b,"OVERLAY","Buttons/UI-ActionButton-Border",68,68,"CENTER",0,0)
     b.glow:SetBlendMode("ADD")
     b.glow:SetVertexColor(1,.78,.22)
+    -- Pulses when the game marks an ability as ready, such as after a proc.
+    b.alert=CreateFrame("Frame",nil,b)
+    b.alert:SetAllPoints()
+    b.alert:Hide()
+    b.alert.art=art(b.alert,"OVERLAY","Buttons/UI-ActionButton-Border",76,76,"CENTER",0,0)
+    b.alert.art:SetBlendMode("ADD")
+    b.alert.art:SetVertexColor(1,.95,.4)
+    local pulse=b.alert:CreateAnimationGroup()
+    pulse:SetLooping("BOUNCE")
+    local fade=pulse:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1)
+    fade:SetToAlpha(.25)
+    fade:SetDuration(.45)
+    b.alert:SetScript("OnShow",function() pulse:Play() end)
+    b.alert:SetScript("OnHide",function() pulse:Stop() end)
     b.cool=CreateFrame("Cooldown",nil,b,"CooldownFrameTemplate")
     b.cool:SetAllPoints(b.icon)
     local legend=CreateFrame("Frame",nil,b)
     legend:SetAllPoints()
     legend:SetFrameLevel(b.cool:GetFrameLevel()+2)
+    b.alert:SetFrameLevel(b.cool:GetFrameLevel()+1)
     local keyText=label(legend,11,"TOPRIGHT",-3,-2)
     keyText:SetTextColor(.95,.95,.95)
     keyText:SetShadowOffset(1,-1)
@@ -518,7 +538,7 @@ end
 -- Thumb keys are regular keys, turned as a whole around their center.
 local function tilt(b,angle)
     local a=math.rad(angle)
-    for _,t in ipairs({b.inside,b.icon,b.rim,b.glow,b.press.art[1],b.press.art[2],b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
+    for _,t in ipairs({b.inside,b.icon,b.rim,b.glow,b.alert.art,b.press.art[1],b.press.art[2],b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
     local function turn(text,size,x,y)
         text.tilted=true
         setFont(text,size)
@@ -1034,7 +1054,7 @@ SlashCmdList.WOWLANDER=function(cmd)
 end
 local queued
 local events=CreateFrame("Frame")
-for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
+for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTION_USABLE_CHANGED","SPELL_ACTIVATION_OVERLAY_GLOW_SHOW","SPELL_ACTIVATION_OVERLAY_GLOW_HIDE","SPELL_UPDATE_CHARGES","SPELL_UPDATE_ICON","PLAYER_TARGET_CHANGED","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
     events:RegisterEvent(ev)
 end
 events:SetScript("OnEvent",function(self,event)
