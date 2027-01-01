@@ -1,6 +1,8 @@
 SLASH_WOWLANDER1="/wowlander"
--- Optional character preset, supplied by a separate Preset.lua.
-local preset=WoWLanderPreset
+-- Shared with ClassLayout.lua. managed holds the keys a class layout owns.
+local _,ns=...
+ns.managed={}
+ns.idle="CLICK WoWLanderIdle:Keybind"
 -- Moonlander view. Each action is backed by a real action slot, including
 -- macros, consumables and lower spell ranks dragged here by the player.
 local ui=CreateFrame("Frame","WoWLanderFrame",UIParent)
@@ -69,7 +71,8 @@ local function layoutName()
 end
 local function binding(key)
     if key=="" or key=="None" or key=="Macro" or key=="Caps" or key=="Hyper" or key:match("^L%d+$") or key:find("Win") or key:find("WIN%-") then return "" end
-    return GetBindingAction(key,true) or ""
+    local command=GetBindingAction(key,true) or ""
+    return command==ns.idle and "" or command
 end
 local function art(parent,layer,path,w,h,point,x,y)
     local t=parent:CreateTexture(nil,layer)
@@ -110,11 +113,8 @@ local function resolve(b)
     b.index=tonumber(command:match("^ACTIONBUTTON(%d+)$"))
     b.fixed=nil
     local bar,num=command:match("^MULTIACTIONBAR(%d+)BUTTON(%d+)$")
-    local base=({60,48,24,36})[tonumber(bar)]
+    local base=({60,48,24,36,144,156,168})[tonumber(bar)]
     if base then b.fixed=base+tonumber(num) end
-    if preset and preset.active() and (b.defaultIndex or b.defaultFixed) then
-        b.index,b.fixed=b.defaultIndex,b.defaultFixed
-    end
     if not b.index and not b.fixed then b.fixed=cfg.slots[b.key] end
     if b.driver then UnregisterStateDriver(b,"page") b.driver=nil end
     if b.index then
@@ -132,8 +132,11 @@ local function slotFor(b)
 end
 local reserved={STRAFELEFT=1,STRAFERIGHT=1,MOVEFORWARD=1,MOVEBACKWARD=1,TURNLEFT=1,TURNRIGHT=1,JUMP=1,TOGGLEGAMEMENU=1,OPENCHAT=1}
 local unusable={SHIFT=1,CTRL=1,ALT=1,LCTRL=1,RCTRL=1,LSHIFT=1,RSHIFT=1,LALT=1,RALT=1,Win=1,RWIN=1,Hyper=1,Caps=1,CAPSLOCK=1,Macro=1,None=1}
+function ns.Usable(key)
+    return key and key~="" and not unusable[key] and not key:match("^L%d+$") and not key:find("WIN%-")
+end
 local function canAssign(key)
-    if key=="" or unusable[key] or key:match("^L%d+$") or key:find("WIN%-") then return false end
+    if not ns.Usable(key) then return false end
     return not reserved[binding(key)]
 end
 -- Clicking a key without an action runs its binding. Secure clicks and macros
@@ -232,16 +235,24 @@ local customKeys=CreateFrame("Frame")
 local function bindCustom()
     if InCombatLockdown() then return end
     ClearOverrideBindings(customKeys)
-    if not cfg.enabled then return end
-    for _,b in ipairs(buttons) do
-        if cfg.slots[b.key] and b.fixed==cfg.slots[b.key] then
-            SetOverrideBinding(customKeys,true,b.key,"CLICK "..b:GetName()..":Keybind")
+    if cfg.enabled then
+        for _,b in ipairs(buttons) do
+            if cfg.slots[b.key] and b.fixed==cfg.slots[b.key] then
+                SetOverrideBinding(customKeys,true,b.key,"CLICK "..b:GetName()..":Keybind")
+            end
         end
     end
+    ns.BindClass()
+end
+ns.BindCustom=bindCustom
+local function managed(b)
+    if not ns.managed[b.key] then return false end
+    UIErrorsFrame:AddMessage("Auto layout manages this key.",1,.1,.1)
+    return true
 end
 local function pickUp(b)
     local slot=slotFor(b)
-    if InCombatLockdown() or GetCursorInfo() or not slot or not HasAction(slot) then return end
+    if InCombatLockdown() or GetCursorInfo() or not slot or not HasAction(slot) or managed(b) then return end
     PickupAction(slot)
     if cfg.slots[b.key]==slot then
         cfg.slots[b.key]=nil
@@ -282,7 +293,7 @@ local function justPlaced() return placedAt and GetTime()-placedAt<.1 end
 local function place(b)
     if InCombatLockdown() or not GetCursorInfo() then return end
     -- A release can raise both a click and a drop. The second would undo a swap.
-    if justPlaced() then return end
+    if justPlaced() or managed(b) then return end
     placedAt=GetTime()
     local slot=slotFor(b)
     if slot then PlaceAction(slot) else assign(b) end
@@ -320,11 +331,21 @@ local function postClick(b,mouse,down)
         pickUp(b)
     end
 end
-local function makeKey(key,x,y,index,fixed)
+local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PAGEUP="PgUp",PAGEDOWN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
+local function setLabel(b,key)
+    local mods,base="",key
+    while base:match("^%u+%-.") do
+        mods=mods..base:sub(1,1).."+"
+        base=base:gsub("^%u+%-","",1)
+    end
+    b.keyText:SetText(mods..(short[base] or base))
+    fit(b.keyText,11,34)
+end
+local function makeKey(key,x,y)
     local b=CreateFrame("Button","WoWLanderKey"..(#buttons+1),ui,"SecureActionButtonTemplate,SecureHandlerStateTemplate")
     b:SetSize(40,40)
     b:SetPoint("TOPLEFT",x,-y)
-    b.key,b.defaultIndex,b.defaultFixed=key,index,fixed
+    b.key=key
     local inside=box(b,"BORDER",.045,.039,.033,.79)
     b.inside=inside
     inside:ClearAllPoints()
@@ -346,15 +367,8 @@ local function makeKey(key,x,y,index,fixed)
     local keyText=label(legend,11,"TOPRIGHT",-3,-2)
     keyText:SetTextColor(.95,.95,.95)
     keyText:SetShadowOffset(1,-1)
-    local short={None="",CTRL="Ctrl",ALT="Alt",TAB="Tab",UP="Up",END="End",HOME="Home",PAGEUP="PgUp",PAGEDOWN="PgDn",RCTRL="RCtl",RSHIFT="RSh",RWIN="Win",LCTRL="Ctl",RALT="Alt",ESCAPE="Esc",CAPSLOCK="Caps",BACKSPACE="Bksp",DELETE="Del",ENTER="Ent",SHIFT="Sh",SPACE="Spc",RIGHT="Rt",LEFT="Lt",DOWN="Dn"}
-    local mods,base="",key
-    while base:match("^%u+%-.") do
-        mods=mods..base:sub(1,1).."+"
-        base=base:gsub("^%u+%-","",1)
-    end
-    keyText:SetText(mods..(short[base] or base))
-    fit(keyText,11,34)
     b.keyText=keyText
+    setLabel(b,key)
     -- Kept out of the button's own alpha so faded keys light up fully.
     b.press=CreateFrame("Frame",nil,b)
     b.press:SetFrameLevel(b.cool:GetFrameLevel()+1)
@@ -407,8 +421,8 @@ local function shapePress(b,w,h,angle)
         t:SetRotation(math.rad(angle))
     end
 end
-local function thumb(key,x,y,angle,shared)
-    makeKey(key,x-19,y-19,nil,shared[key])
+local function thumb(key,x,y,angle)
+    makeKey(key,x-19,y-19)
     local b=buttons[#buttons]
     b:SetSize(38,38)
     b.isThumb=true
@@ -421,7 +435,6 @@ local function thumb(key,x,y,angle,shared)
     shapePress(b,38,68,angle)
 end
 local function build()
-    local main,shared=preset and preset.main or {},preset and preset.shared or {}
     local physical=profile()
     local left={
         {"=","1","2","3","4","5"},
@@ -457,18 +470,18 @@ local function build()
                 if key then
                     local x=(half==1 and 6 or 545)+(col-1)*43
                     local y=27+(row-1)*44+stagger[half==1 and col or 8-col]
-                    makeKey(key,x,y,main[key],shared[key])
+                    makeKey(key,x,y)
                 end
             end
         end
     end
     local layout=physical or {[33]="None",[34]="SPACE",[35]="BACKSPACE",[36]="ALT",[69]="ESCAPE",[70]="ALT",[71]="TAB",[72]="ENTER"}
-    thumb(layout[34],263,274,-30,shared)
-    thumb(layout[35],302,297,-30,shared)
-    thumb(layout[36],341,320,-30,shared)
-    thumb(layout[70],505,320,30,shared)
-    thumb(layout[71],544,297,30,shared)
-    thumb(layout[72],583,274,30,shared)
+    thumb(layout[34],263,274,-30)
+    thumb(layout[35],302,297,-30)
+    thumb(layout[36],341,320,-30)
+    thumb(layout[70],505,320,30)
+    thumb(layout[71],544,297,30)
+    thumb(layout[72],583,274,30)
     for i,key in ipairs({layout[33],layout[69]}) do
         local x=i==1 and 318 or 528
         makeKey(key,x-19,216)
@@ -482,14 +495,8 @@ local function build()
         tilt(b,i==1 and -30 or 30,9,9)
         shapePress(b,71,35,i==1 and -30 or 30)
     end
-    -- Modified actions stay available even when no physical key emits the chord.
-    if physical and preset and preset.active() then
-        for i,key in ipairs(preset.chords) do
-            local found=false
-            for _,v in ipairs(physical) do if v==key then found=true end end
-            if not found then makeKey(key,382+(i-1)*43,216,nil,shared[key]) end
-        end
-    end
+    ns.left=left
+    ns.thumbs={layout[34],layout[35],layout[36]}
 end
 -- Press highlighting reads key state every frame instead of listening for key
 -- events, so it never gets between the keyboard and its bindings.
@@ -542,6 +549,31 @@ local function watchKeys()
         if watch and watch.names and not used[watch.names[1]] then table.insert(entry[1].watch,watch) end
     end
 end
+-- Shift combinations have no key of their own, so they sit between the halves,
+-- filled from the bottom row up.
+local chords={}
+function ns.SetChords(list)
+    for i=1,math.max(#list,#chords) do
+        local b,key=chords[i],list[i]
+        if not b then
+            makeKey(key,0,0)
+            b=buttons[#buttons]
+            chords[i]=b
+        end
+        b.key=key or "None"
+        b.watch={readCode(b.key)}
+        setLabel(b,b.key)
+        if key then
+            local first=#list<=3 and #list or 3
+            local row=i<=first and 0 or math.ceil((i-first)/5)
+            local count=row==0 and first or math.min(5,#list-first-(row-1)*5)
+            local col=row==0 and i or (i-first-1)%5+1
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT",424-count*21.5+(col-1)*43,-(216-row*44))
+        end
+        b:SetShown(key~=nil)
+    end
+end
 local hyperMods={LCTRL=true,LSHIFT=true,LALT=true}
 local function isPressed(watch,hyper)
     if watch.hyper then return hyper end
@@ -588,6 +620,7 @@ local function registerOptions()
             watcher:SetShown(value)
         end)
     Settings.CreateCheckbox(category,setting,"Show a gold border on each key while it is pressed.")
+    ns.ClassOptions(category)
     Settings.RegisterAddOnCategory(category)
 end
 local function stock(show)
@@ -911,11 +944,12 @@ SlashCmdList.WOWLANDER=function(cmd)
     if cmd=="off" then cfg.enabled=false
     elseif cmd=="on" then cfg.enabled=true
     elseif cmd=="reset" then cfg.x=nil cfg.y=nil cfg.scale=nil
-    elseif not (preset and preset.command(cmd,cfg)) then
+    else
         return print("WoWLander: /wowlander on, off, reset or layout. Move and scale it in Edit Mode.")
     end
     ui:UpdateMode()
     bindCustom()
+    ns.UpdateClass()
     if editing then editMode(true) end
 end
 local events=CreateFrame("Frame")
@@ -928,13 +962,18 @@ events:SetScript("OnEvent",function(self,event)
         local first=not cfg
         cfg=WoWLanderDB
         cfg.slots=cfg.slots or {}
+        ns.cfg=cfg
+        ns.ui=ui
+        ns.buttons=buttons
         if first then registerOptions() end
         ui:UpdateMode()
         bindCustom()
+        ns.UpdateClass()
     elseif event=="PLAYER_REGEN_ENABLED" then
         if cfg then
             ui:UpdateMode()
             bindCustom()
+            ns.UpdateClass()
             if editing then editMode(true) elseif selection and selection:IsShown() then editMode(false) end
         end
     elseif event=="PLAYER_REGEN_DISABLED" then

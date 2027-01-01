@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: WoWLander: Warrior
+## Notes: Comfortable Warrior key bindings that grow with your character
+## Version: 1.2.0
+## IconTexture: Interface\AddOns\WoWLander\Icon.tga
+## Dependencies: WoWLander
+## Group: WoWLander
+Warrior.lua
