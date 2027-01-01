@@ -264,12 +264,118 @@ local function runCommand(b)
     end
 end
 local movement={STRAFELEFT="Left",STRAFERIGHT="Right",MOVEFORWARD="Fwd",MOVEBACKWARD="Back",JUMP="Jump",TARGETNEARESTENEMY="Target"}
+-- The glow on abilities the game marks as ready is Blizzard's own. It can't be
+-- turned, so tilted keys get a pulsing border.
+local function setAlert(b,on)
+    if on==(b.alerting or false) then return end
+    b.alerting=on
+    if not b.alert then
+        if b.angle then
+            b.alert=CreateFrame("Frame",nil,b)
+            b.alert:SetAllPoints()
+            local border=art(b.alert,"OVERLAY","Buttons/UI-ActionButton-Border",76,76,"CENTER",0,0)
+            border:SetBlendMode("ADD")
+            border:SetVertexColor(1,.95,.4)
+            border:SetRotation(b.angle)
+            b.alert.ProcStartAnim=b.alert:CreateAnimationGroup()
+            b.alert.ProcStartAnim:SetLooping("BOUNCE")
+            local fade=b.alert.ProcStartAnim:CreateAnimation("Alpha")
+            fade:SetFromAlpha(1)
+            fade:SetToAlpha(.25)
+            fade:SetDuration(.45)
+        else
+            b.alert=CreateFrame("Frame",nil,b,"ActionButtonSpellAlertTemplate")
+            b.alert:SetSize(56,56)
+            b.alert:SetPoint("CENTER")
+        end
+    end
+    b.alert:SetShown(on)
+    if on then b.alert.ProcStartAnim:Play() else b.alert.ProcStartAnim:Stop() end
+end
+-- Cast progress, interrupts and ground targeting, also Blizzard's.
+local function effects(b)
+    if b.angle then return end
+    if not b.fx then
+        -- Made for 45 pixel buttons.
+        local holder=CreateFrame("Frame",nil,b)
+        holder:SetSize(45,45)
+        holder:SetPoint("CENTER")
+        holder:SetScale(40/45)
+        -- The finishing burst calls this on its button.
+        holder.StopSpellCastAnim=function() end
+        b.fx={}
+        for name,template in pairs({cast="ActionButtonCastingAnimFrameTemplate",reticle="ActionButtonTargetReticleFrameTemplate",interrupt="ActionButtonInterruptTemplate"}) do
+            b.fx[name]=CreateFrame("Frame",nil,holder,template)
+            b.fx[name]:Hide()
+        end
+        b.fx.interrupt:SetAllPoints()
+        -- The template's own handler expects one of Blizzard's buttons.
+        b.fx.cast:SetScript("OnHide",function() b.cool:SetSwipeColor(0,0,0,.64) end)
+    end
+    return b.fx
+end
+local function stopEffects(b)
+    b.castType=nil
+    if b.fx then for _,f in pairs(b.fx) do f:Hide() end end
+end
+local function isSecret(v) return issecretvalue and issecretvalue(v) end
+local function startCast(b,kind)
+    local _,_,_,start=(kind=="Cast" and UnitCastingInfo or UnitChannelInfo)("player")
+    local fx=start and not isSecret(start) and effects(b)
+    if not fx then return end
+    stopEffects(b)
+    b.cool:SetSwipeColor(0,0,0,0)
+    fx.cast:Setup(kind=="Cast" and 1 or 2)
+    b.castType=kind
+end
+local function endCast(b,kind,finished)
+    if b.fx then b.fx.reticle:Hide() end
+    if b.castType~=kind then return end
+    b.castType=nil
+    if not finished then b.fx.cast:Hide()
+    elseif b.fx.cast.Fill.CastingAnim:IsPlaying() then b.fx.cast:FinishAnimAndPlayBurst() end
+end
+local castEvents={
+    UNIT_SPELLCAST_START=function(b) startCast(b,"Cast") end,
+    UNIT_SPELLCAST_CHANNEL_START=function(b) startCast(b,"Channel") end,
+    UNIT_SPELLCAST_STOP=function(b) endCast(b,"Cast",false) end,
+    UNIT_SPELLCAST_SUCCEEDED=function(b) endCast(b,"Cast",true) end,
+    UNIT_SPELLCAST_CHANNEL_STOP=function(b) endCast(b,"Channel",true) end,
+    UNIT_SPELLCAST_INTERRUPTED=function(b)
+        local fx=effects(b)
+        if not fx then return end
+        stopEffects(b)
+        fx.interrupt:Show()
+    end,
+    UNIT_SPELLCAST_RETICLE_TARGET=function(b)
+        local fx=effects(b)
+        if fx then fx.interrupt:Hide() fx.reticle:Setup() end
+    end,
+    UNIT_SPELLCAST_RETICLE_CLEAR=function(b) if b.fx then b.fx.reticle:Hide() end end
+}
+local function castEvent(event,unit,_,spell)
+    if unit~="player" or not spell or isSecret(spell) then return end
+    for _,b in ipairs(buttons) do
+        local slot=slotFor(b)
+        local kind,id=nil,nil
+        if slot then kind,id=GetActionInfo(slot) end
+        if kind=="item" then id=C_ActionBar.GetSpell(slot) end
+        if kind and id==spell then castEvents[event](b) end
+    end
+end
+local function setCooldown(frame,active,duration)
+    if active then frame:SetCooldownFromDurationObject(duration) else frame:Clear() end
+end
 local function refreshButton(b)
     if not b.index and not b.fixed and b.initialized then return end
     b.initialized=true
     local slot=slotFor(b)
 
     local icon=slot and GetActionTexture(slot)
+    if slot~=b.shownSlot then
+        b.shownSlot=slot
+        stopEffects(b)
+    end
     b.icon:SetTexture(icon)
     b.icon:SetShown(icon~=nil)
     b.caption:SetText("")
@@ -277,24 +383,33 @@ local function refreshButton(b)
     if icon then
         local usable,power=C_ActionBar.IsUsableAction(slot)
         if usable then b.icon:SetVertexColor(1,1,1)
-        elseif power then b.icon:SetVertexColor(.5,.65,1)
-        else b.icon:SetVertexColor(.48,.48,.48) end
-        b.glow:SetShown(IsCurrentAction(slot) or IsAutoRepeatAction(slot))
+        elseif power then b.icon:SetVertexColor(.5,.5,1)
+        else b.icon:SetVertexColor(.4,.4,.4) end
+        local current,auto=C_ActionBar.IsCurrentAction(slot),C_ActionBar.IsAutoRepeatAction(slot)
+        b.glow:SetShown((current or auto) and not C_ActionBar.IsAutoCastPetAction(slot))
+        b.attacking=auto or (current and C_ActionBar.IsAttackAction(slot))
+        b.equipped:SetShown(C_ActionBar.IsEquippedAction(slot))
+        if C_ActionBar.UsesActionText(slot) then
+            b.caption:SetText(C_ActionBar.GetActionText(slot) or "")
+            fit(b.caption,10,34)
+        end
         local kind,id,sub=GetActionInfo(slot)
         local spell=(kind=="spell" or kind=="macro" and sub=="spell") and id
-        b.alert:SetShown(spell and C_SpellActivationOverlay.IsSpellOverlayed(spell) or false)
+        setAlert(b,spell and C_SpellActivationOverlay.IsSpellOverlayed(spell) or false)
         -- Times and counts are secret in combat. They can be passed on to the
         -- widgets, but comparing them is an error.
         b.count:SetText(C_ActionBar.GetActionDisplayCount(slot))
-        if C_ActionBar.GetActionCooldown(slot).isActive then
-            b.cool:SetCooldownFromDurationObject(C_ActionBar.GetActionCooldownDuration(slot))
-        else
-            b.cool:Clear()
-        end
+        local lost=C_ActionBar.GetActionLossOfControlCooldownInfo(slot)
+        local normal=not lost.shouldReplaceNormalCooldown
+        setCooldown(b.lost,lost.isActive,C_ActionBar.GetActionLossOfControlCooldownDuration(slot))
+        setCooldown(b.charge,normal and C_ActionBar.GetActionCharges(slot).isActive,C_ActionBar.GetActionChargeDuration(slot))
+        setCooldown(b.cool,normal and C_ActionBar.GetActionCooldown(slot).isActive,C_ActionBar.GetActionCooldownDuration(slot))
     else
-        b.cool:Clear()
+        for _,f in ipairs({b.cool,b.charge,b.lost}) do f:Clear() end
         b.glow:Hide()
-        b.alert:Hide()
+        b.equipped:Hide()
+        b.attacking=false
+        setAlert(b,false)
         if not slot then
             b.caption:SetText(movement[b.command] or "")
             fit(b.caption,10,36)
@@ -308,8 +423,8 @@ end
 local function tip(b)
     local slot=slotFor(b)
     if not slot or not HasAction(slot) then return GameTooltip:Hide() end
-    GameTooltip:SetOwner(b,"ANCHOR_TOP")
-    GameTooltip:SetAction(slot)
+    if GetCVar("UberTooltips")=="1" then GameTooltip_SetDefaultAnchor(GameTooltip,b) else GameTooltip:SetOwner(b,"ANCHOR_RIGHT") end
+    b.UpdateTooltip=GameTooltip:SetAction(slot) and b.ShowTip or nil
     GameTooltip:Show()
 end
 -- The layer follows the held modifiers, except while typing.
@@ -471,27 +586,30 @@ local function makeKey(key,x,y)
     b.glow=art(b,"OVERLAY","Buttons/UI-ActionButton-Border",68,68,"CENTER",0,0)
     b.glow:SetBlendMode("ADD")
     b.glow:SetVertexColor(1,.78,.22)
-    -- Pulses when the game marks an ability as ready, such as after a proc.
-    b.alert=CreateFrame("Frame",nil,b)
-    b.alert:SetAllPoints()
-    b.alert:Hide()
-    b.alert.art=art(b.alert,"OVERLAY","Buttons/UI-ActionButton-Border",76,76,"CENTER",0,0)
-    b.alert.art:SetBlendMode("ADD")
-    b.alert.art:SetVertexColor(1,.95,.4)
-    local pulse=b.alert:CreateAnimationGroup()
-    pulse:SetLooping("BOUNCE")
-    local fade=pulse:CreateAnimation("Alpha")
-    fade:SetFromAlpha(1)
-    fade:SetToAlpha(.25)
-    fade:SetDuration(.45)
-    b.alert:SetScript("OnShow",function() pulse:Play() end)
-    b.alert:SetScript("OnHide",function() pulse:Stop() end)
-    b.cool=CreateFrame("Cooldown",nil,b,"CooldownFrameTemplate")
-    b.cool:SetAllPoints(b.icon)
+    b.equipped=art(b,"OVERLAY","Buttons/UI-ActionButton-Border",68,68,"CENTER",0,0)
+    b.equipped:SetBlendMode("ADD")
+    b.equipped:SetVertexColor(0,1,0,.5)
+    b.equipped:Hide()
+    b.flash=b:CreateTexture(nil,"ARTWORK",nil,1)
+    b.flash:SetTexture("Interface/Buttons/UI-QuickslotRed")
+    b.flash:SetAllPoints(b.icon)
+    b.flash:Hide()
+    local function cooldown(red)
+        local f=CreateFrame("Cooldown",nil,b,"CooldownFrameTemplate")
+        f:SetAllPoints(b.icon)
+        f:SetDrawBling(false)
+        f:SetSwipeColor(red,0,0,.64)
+        return f
+    end
+    b.cool,b.lost,b.charge=cooldown(0),cooldown(.17),cooldown(0)
+    b.cool:SetDrawEdge(false)
+    b.lost:SetEdgeTexture("Interface\\Cooldown\\UI-HUD-ActionBar-LoC")
+    b.lost:SetHideCountdownNumbers(true)
+    b.charge:SetDrawSwipe(false)
+    b.charge:SetHideCountdownNumbers(true)
     local legend=CreateFrame("Frame",nil,b)
     legend:SetAllPoints()
     legend:SetFrameLevel(b.cool:GetFrameLevel()+2)
-    b.alert:SetFrameLevel(b.cool:GetFrameLevel()+1)
     local keyText=label(legend,11,"TOPRIGHT",-3,-2)
     keyText:SetTextColor(.95,.95,.95)
     keyText:SetShadowOffset(1,-1)
@@ -518,6 +636,7 @@ local function makeKey(key,x,y)
     b.caption:SetTextColor(.76,.73,.65)
     b:SetPushedTexture("Interface/Buttons/UI-Quickslot-Depress")
     b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square")
+    b.ShowTip=tip
     b:SetScript("OnEnter",tip)
     b:SetScript("OnLeave",function() GameTooltip:Hide() end)
     b:RegisterForClicks("AnyUp","AnyDown")
@@ -538,7 +657,8 @@ end
 -- Thumb keys are regular keys, turned as a whole around their center.
 local function tilt(b,angle)
     local a=math.rad(angle)
-    for _,t in ipairs({b.inside,b.icon,b.rim,b.glow,b.alert.art,b.press.art[1],b.press.art[2],b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
+    b.angle=a
+    for _,t in ipairs({b.inside,b.icon,b.rim,b.glow,b.equipped,b.flash,b.press.art[1],b.press.art[2],b:GetPushedTexture(),b:GetHighlightTexture()}) do t:SetRotation(a) end
     local function turn(text,size,x,y)
         text.tilted=true
         setFont(text,size)
@@ -556,8 +676,10 @@ local function tilt(b,angle)
     turn(b.caption,10,0,-11)
     turn(b.count,11,11,-11)
     -- A cooldown sweep can't be turned, but a round one looks right at any angle.
-    b.cool:SetSwipeTexture("Interface/CharacterFrame/TempPortraitAlphaMask",0,0,0,.8)
-    b.cool:SetUseCircularEdge(true)
+    for f,red in pairs({[b.cool]=0,[b.lost]=.17,[b.charge]=0}) do
+        f:SetSwipeTexture("Interface/CharacterFrame/TempPortraitAlphaMask",red,0,0,.64)
+        f:SetUseCircularEdge(true)
+    end
 end
 -- Placed by distance along and above the left cluster's tilted row, measured
 -- from its middle key. The right cluster is a mirror image.
@@ -684,7 +806,27 @@ local function isPressed(watch,hyper)
     return false
 end
 -- Checked every frame, since a modifier released outside the game sends no event.
-CreateFrame("Frame",nil,ui):SetScript("OnUpdate",updateLayer)
+local sinceRange,sinceFlash,flashOn=0,0,false
+CreateFrame("Frame",nil,ui):SetScript("OnUpdate",function(_,elapsed)
+    updateLayer()
+    sinceRange,sinceFlash=sinceRange+elapsed,sinceFlash+elapsed
+    if sinceFlash>=.4 then
+        sinceFlash=0
+        flashOn=not flashOn
+        for _,b in ipairs(buttons) do b.flash:SetShown(flashOn and b.attacking or false) end
+    end
+    if sinceRange<.1 then return end
+    sinceRange=0
+    for _,b in ipairs(buttons) do
+        -- Nil means there is no target or the action has no range.
+        local slot=slotFor(b)
+        local far=slot~=nil and HasAction(slot) and C_ActionBar.IsActionInRange(slot)==false
+        if far~=(b.far or false) then
+            b.far=far
+            if far then b.keyText:SetTextColor(1,.125,.125) else b.keyText:SetTextColor(.95,.95,.95) end
+        end
+    end
+end)
 local watcher=CreateFrame("Frame",nil,ui)
 watcher:Hide()
 watcher:SetScript("OnUpdate",function()
@@ -874,6 +1016,7 @@ function ui:UpdateMode()
         resolve(b)
         setAction(b)
         showLayer(b)
+        b.cool:SetHideCountdownNumbers(not GetCVarBool("countdownForCooldowns"))
     end
     ui:Show()
     refresh()
@@ -1054,10 +1197,16 @@ SlashCmdList.WOWLANDER=function(cmd)
 end
 local queued
 local events=CreateFrame("Frame")
-for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTION_USABLE_CHANGED","SPELL_ACTIVATION_OVERLAY_GLOW_SHOW","SPELL_ACTIVATION_OVERLAY_GLOW_HIDE","SPELL_UPDATE_CHARGES","SPELL_UPDATE_ICON","PLAYER_TARGET_CHANGED","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
+for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTION_USABLE_CHANGED","SPELL_ACTIVATION_OVERLAY_GLOW_SHOW","SPELL_ACTIVATION_OVERLAY_GLOW_HIDE","SPELL_UPDATE_CHARGES","SPELL_UPDATE_ICON","PLAYER_TARGET_CHANGED","LOSS_OF_CONTROL_ADDED","LOSS_OF_CONTROL_UPDATE","PLAYER_ENTER_COMBAT","PLAYER_LEAVE_COMBAT","START_AUTOREPEAT_SPELL","STOP_AUTOREPEAT_SPELL","PLAYER_EQUIPMENT_CHANGED","UPDATE_MACROS","CVAR_UPDATE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
     events:RegisterEvent(ev)
 end
-events:SetScript("OnEvent",function(self,event)
+for event in pairs(castEvents) do events:RegisterUnitEvent(event,"player") end
+events:SetScript("OnEvent",function(self,event,...)
+    if castEvents[event] then
+        if ui:IsShown() then castEvent(event,...) end
+        return
+    end
+    if event=="CVAR_UPDATE" and ...~="countdownForCooldowns" then return end
     if event=="PLAYER_ENTERING_WORLD" then
         WoWLanderDB=WoWLanderDB or {enabled=true}
         local first=not cfg
@@ -1086,7 +1235,7 @@ events:SetScript("OnEvent",function(self,event)
             editing=was
         end
     end
-    if (event=="UPDATE_BINDINGS" or event=="UI_SCALE_CHANGED" or event=="EDIT_MODE_LAYOUTS_UPDATED" or event=="DISPLAY_SIZE_CHANGED") and cfg and not queued then
+    if (event=="UPDATE_BINDINGS" or event=="CVAR_UPDATE" or event=="UI_SCALE_CHANGED" or event=="EDIT_MODE_LAYOUTS_UPDATED" or event=="DISPLAY_SIZE_CHANGED") and cfg and not queued then
         -- Binding changes come in bursts.
         queued=true
         C_Timer.After(0,function()

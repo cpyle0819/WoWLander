@@ -9,6 +9,7 @@ Shows your ZSA Moonlander on screen as your action bar in World of Warcraft: For
 - Every key shows its label and the ability on it, using your own Moonlander layout
 - Drag to pick up abilities, click to place or swap them, right-click to discard
 - Hold Shift, Ctrl or Alt to see and use that layer, and drop abilities on it. Faded keys have nothing of their own there
+- Cooldowns, charges, range, procs and cast effects work like the default action bar
 - Drop an ability on an empty key to bind it
 - Click a key to use its ability or open its panel, such as the map or spellbook
 - Blizzard's menu, bags and XP bar stay, without the extra action slots
