@@ -264,8 +264,8 @@ local function runCommand(b)
     end
 end
 local movement={STRAFELEFT="Left",STRAFERIGHT="Right",MOVEFORWARD="Fwd",MOVEBACKWARD="Back",JUMP="Jump",TARGETNEARESTENEMY="Target"}
--- Icons for keys that open a panel. These are regular square icons, because the
--- menu's own art is shaped for its narrow buttons.
+-- Square icons for keys that open a panel. Panels with a button on the game's
+-- menu use that button's art instead, when it is there.
 local panelIcons={
     {"^TOGGLECHARACTER%d","INV_Chest_Chain"},
     {"^TOGGLESPELLBOOK$","INV_Misc_Book_09"},
@@ -288,6 +288,56 @@ local function panelIcon(command)
     for _,entry in ipairs(panelIcons) do
         if command:match(entry[1]) then return "Interface/Icons/"..entry[2] end
     end
+end
+-- Menu art is 32x41 with the picture at most 28 tall, so this fills a key.
+local menuScale=1.2
+local function menuTexture(b,name,w,h,y)
+    local t=b[name]
+    if not t then
+        t=b:CreateTexture(nil,"ARTWORK",nil,name=="emblem" and 2 or 1)
+        t:SetSize(w*menuScale,h*menuScale)
+        t:SetPoint("CENTER",0,y*menuScale)
+        b[name]=t
+    end
+    t:Show()
+    return t
+end
+-- Returns false if the menu has no art for this panel.
+local function showMenuArt(b,command)
+    for _,name in ipairs({"menu","portrait","emblem"}) do
+        if b[name] then b[name]:Hide() end
+    end
+    if not command then return false end
+    if command:match("^TOGGLECHARACTER%d") then
+        -- Cropped and rounded like the menu's portrait, which can't be turned.
+        if b.angle then return false end
+        local fresh=not b.portrait
+        local t=menuTexture(b,"portrait",18,26,0)
+        if fresh then
+            t:SetTexCoord(.2,.8,.0666,.9)
+            local mask=b:CreateMaskTexture()
+            mask:SetAtlas("UI-HUD-MicroMenu-Portrait-Mask")
+            mask:SetSize(35*menuScale,65*menuScale)
+            mask:SetPoint("CENTER")
+            t:AddMaskTexture(mask)
+        end
+        SetPortraitTexture(t,"player")
+        return true
+    end
+    if command:match("^TOGGLECOLLECTIONS") then command="TOGGLECOLLECTIONS" end
+    local native=clicks[command] and _G[clicks[command]]
+    local atlas=native and native.textureName and "UI-HUD-MicroMenu-"..native.textureName.."-Up"
+    if not atlas or not C_Texture.GetAtlasInfo(atlas) then return false end
+    local t=menuTexture(b,"menu",32,41,0)
+    t:SetAtlas(atlas)
+    if b.angle then t:SetRotation(b.angle) end
+    -- A guild's banner has its own color and emblem.
+    local r,g,blue=native:GetNormalTexture():GetVertexColor()
+    t:SetVertexColor(r,g,blue)
+    if command=="TOGGLEGUILDTAB" and not b.angle and native.Emblem and native.Emblem:IsShown() then
+        SetSmallGuildTabardTextures("player",menuTexture(b,"emblem",12,14,2))
+    end
+    return true
 end
 -- The glow on abilities the game marks as ready is Blizzard's own. It can't be
 -- turned, so tilted keys get a pulsing border.
@@ -399,6 +449,7 @@ local function refreshButton(b)
     local icon=slot and GetActionTexture(slot)
     if slot~=b.shownSlot then
         b.shownSlot=slot
+        if slot then showMenuArt(b) end
         stopEffects(b)
     end
     b.icon:SetTexture(icon)
@@ -437,6 +488,7 @@ local function refreshButton(b)
         setAlert(b,false)
         if not slot then
             local panel=panelIcon(b.command)
+            if showMenuArt(b,panel and b.command) then panel=nil end
             b.icon:SetTexture(panel)
             b.icon:SetVertexColor(1,1,1)
             b.icon:SetShown(panel~=nil)
@@ -1286,9 +1338,10 @@ SlashCmdList.WOWLANDER=function(cmd)
 end
 local queued
 local events=CreateFrame("Frame")
-for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTION_USABLE_CHANGED","SPELL_ACTIVATION_OVERLAY_GLOW_SHOW","SPELL_ACTIVATION_OVERLAY_GLOW_HIDE","SPELL_UPDATE_CHARGES","SPELL_UPDATE_ICON","PLAYER_TARGET_CHANGED","LOSS_OF_CONTROL_ADDED","LOSS_OF_CONTROL_UPDATE","PLAYER_ENTER_COMBAT","PLAYER_LEAVE_COMBAT","START_AUTOREPEAT_SPELL","STOP_AUTOREPEAT_SPELL","PLAYER_EQUIPMENT_CHANGED","UPDATE_MACROS","CVAR_UPDATE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED"}) do
+for _,ev in ipairs({"EDIT_MODE_LAYOUTS_UPDATED","UI_SCALE_CHANGED","DISPLAY_SIZE_CHANGED","PLAYER_ENTERING_WORLD","PLAYER_REGEN_ENABLED","PLAYER_REGEN_DISABLED","ACTIONBAR_SLOT_CHANGED","ACTIONBAR_PAGE_CHANGED","UPDATE_BONUS_ACTIONBAR","UPDATE_SHAPESHIFT_FORM","ACTIONBAR_UPDATE_COOLDOWN","ACTIONBAR_UPDATE_USABLE","ACTION_USABLE_CHANGED","SPELL_ACTIVATION_OVERLAY_GLOW_SHOW","SPELL_ACTIVATION_OVERLAY_GLOW_HIDE","SPELL_UPDATE_CHARGES","SPELL_UPDATE_ICON","PLAYER_TARGET_CHANGED","LOSS_OF_CONTROL_ADDED","LOSS_OF_CONTROL_UPDATE","PLAYER_ENTER_COMBAT","PLAYER_LEAVE_COMBAT","START_AUTOREPEAT_SPELL","STOP_AUTOREPEAT_SPELL","PLAYER_EQUIPMENT_CHANGED","UPDATE_MACROS","CVAR_UPDATE","ACTIONBAR_UPDATE_STATE","UPDATE_BINDINGS","BAG_UPDATE_DELAYED","PLAYER_GUILD_UPDATE","PORTRAITS_UPDATED"}) do
     events:RegisterEvent(ev)
 end
+events:RegisterUnitEvent("UNIT_PORTRAIT_UPDATE","player")
 for event in pairs(castEvents) do events:RegisterUnitEvent(event,"player") end
 events:SetScript("OnEvent",function(self,event,...)
     if castEvents[event] then
@@ -1296,6 +1349,14 @@ events:SetScript("OnEvent",function(self,event,...)
         return
     end
     if event=="CVAR_UPDATE" and ...~="countdownForCooldowns" then return end
+    if event=="PLAYER_GUILD_UPDATE" or event=="PORTRAITS_UPDATED" or event=="UNIT_PORTRAIT_UPDATE" then
+        -- After the game has updated its own buttons.
+        C_Timer.After(0,function()
+            for _,b in ipairs(buttons) do b.initialized=false end
+            refresh()
+        end)
+        return
+    end
     if event=="PLAYER_ENTERING_WORLD" then
         WoWLanderDB=WoWLanderDB or {enabled=true}
         local first=not cfg
