@@ -264,6 +264,31 @@ local function runCommand(b)
     end
 end
 local movement={STRAFELEFT="Left",STRAFERIGHT="Right",MOVEFORWARD="Fwd",MOVEBACKWARD="Back",JUMP="Jump",TARGETNEARESTENEMY="Target"}
+-- Icons for keys that open a panel. These are regular square icons, because the
+-- menu's own art is shaped for its narrow buttons.
+local panelIcons={
+    {"^TOGGLECHARACTER%d","INV_Chest_Chain"},
+    {"^TOGGLESPELLBOOK$","INV_Misc_Book_09"},
+    {"^TOGGLETALENTS$","Ability_Marksmanship"},
+    {"^TOGGLEPROFESSIONBOOK$","Trade_BlackSmithing"},
+    {"^TOGGLELEGACYSYSTEM$","INV_Shield_06"},
+    {"^TOGGLEQUESTLOG$","INV_Misc_Note_01"},
+    {"^TOGGLEGUILDTAB$","INV_Shirt_GuildTabard_01"},
+    {"^TOGGLESOCIAL$","INV_Letter_15"},
+    {"^TOGGLEGROUPFINDER$","INV_Misc_GroupLooking"},
+    {"^TOGGLECOLLECTIONS","Ability_Mount_RidingHorse"},
+    {"^TOGGLEGAMEMENU$","INV_Misc_Gear_01"},
+    {"^TOGGLEWORLDMAP$","INV_Misc_Map_01"},
+    {"^TOGGLEBACKPACK$","INV_Misc_Bag_08"},
+    {"^TOGGLEBAG%d$","INV_Misc_Bag_08"},
+    {"^OPENALLBAGS$","INV_Misc_Bag_08"},
+    {"^TOGGLEKEYRING$","INV_Misc_Key_04"}
+}
+local function panelIcon(command)
+    for _,entry in ipairs(panelIcons) do
+        if command:match(entry[1]) then return "Interface/Icons/"..entry[2] end
+    end
+end
 -- The glow on abilities the game marks as ready is Blizzard's own. It can't be
 -- turned, so tilted keys get a pulsing border.
 local function setAlert(b,on)
@@ -411,6 +436,10 @@ local function refreshButton(b)
         b.attacking=false
         setAlert(b,false)
         if not slot then
+            local panel=panelIcon(b.command)
+            b.icon:SetTexture(panel)
+            b.icon:SetVertexColor(1,1,1)
+            b.icon:SetShown(panel~=nil)
             b.caption:SetText(movement[b.command] or "")
             fit(b.caption,10,36)
         end
@@ -420,8 +449,68 @@ local function refresh()
     if not ui:IsShown() then return end
     for _,b in ipairs(buttons) do refreshButton(b) end
 end
+-- Panel keys show what the game's own button for that panel shows. Its hover
+-- code only works under the mouse, so the text is put together again here.
+local function updateMenuTip(b)
+    -- Counting add-on memory is slow, so once a second like the game does.
+    if GetTime()<b.nextTip then return end
+    b.nextTip=GetTime()+1
+    MainMenuBarPerformanceBarFrame_OnEnter(b)
+end
+local function panelTip(b)
+    local command=b.command
+    local native=clicks[command] and _G[clicks[command]]
+    local red=RED_FONT_COLOR
+    b.UpdateTooltip=nil
+    if command=="TOGGLEGAMEMENU" and native and MainMenuBarPerformanceBarFrame_OnEnter then
+        b.tooltipText,b.newbieText=native.tooltipText,native.newbieText
+        b.nextTip=0
+        b.UpdateTooltip=updateMenuTip
+        return updateMenuTip(b)
+    end
+    local zone=command=="TOGGLEWORLDMAP" and MinimapCluster and MinimapCluster.ZoneTextButton
+    if zone and Minimap_SetTooltip then
+        -- This one only fills a tooltip that belongs to the zone button.
+        GameTooltip:SetOwner(zone,"ANCHOR_LEFT")
+        local kind,_,faction=C_PvP.GetZonePVPInfo()
+        Minimap_SetTooltip(kind,faction)
+        GameTooltip:AddLine(zone.tooltipText)
+        GameTooltip:Show()
+        GameTooltip:ClearAllPoints()
+        GameTooltip:SetPoint("BOTTOMLEFT",b,"TOPRIGHT")
+        return
+    end
+    GameTooltip:SetOwner(b,"ANCHOR_RIGHT")
+    if command=="TOGGLEBACKPACK" or command=="OPENALLBAGS" then
+        GameTooltip_SetTitle(GameTooltip,MicroButtonTooltipText(BACKPACK_TOOLTIP,command))
+        GameTooltip:AddLine(NUM_FREE_SLOTS:format(MainMenuBarBackpackButton and MainMenuBarBackpackButton.freeSlots or 0))
+        return GameTooltip:Show()
+    end
+    -- Bag bindings count from the far end of the bag bar.
+    local bag=tonumber(command:match("^TOGGLEBAG(%d)$"))
+    local holder=bag and _G["CharacterBag"..(4-bag).."Slot"]
+    if holder then
+        if GameTooltip:SetInventoryItem("player",holder:GetID()) then
+            local key=GetBindingKey(command)
+            if key then GameTooltip:AppendText(NORMAL_FONT_COLOR:WrapTextInColorCode(" ("..GetBindingText(key)..")")) end
+        else
+            GameTooltip:SetOwner(b,"ANCHOR_RIGHT")
+            GameTooltip_SetTitle(GameTooltip,EQUIP_CONTAINER)
+        end
+        return GameTooltip:Show()
+    end
+    GameTooltip_SetTitle(GameTooltip,native and native.tooltipText or MicroButtonTooltipText(GetBindingName(command),command))
+    if native and not native:IsEnabled() and not MICRO_BUTTONS_DISABLED then
+        local reason=native.disabledTooltip
+        if type(reason)=="function" then reason=reason(native) end
+        if native.minLevel then reason=FEATURE_BECOMES_AVAILABLE_AT_LEVEL:format(native.minLevel) end
+        if reason then GameTooltip:AddLine(reason,red.r,red.g,red.b,true) end
+    end
+    GameTooltip:Show()
+end
 local function tip(b)
     local slot=slotFor(b)
+    if not slot and panelIcon(b.command) then return panelTip(b) end
     if not slot or not HasAction(slot) then return GameTooltip:Hide() end
     if GetCVar("UberTooltips")=="1" then GameTooltip_SetDefaultAnchor(GameTooltip,b) else GameTooltip:SetOwner(b,"ANCHOR_RIGHT") end
     b.UpdateTooltip=GameTooltip:SetAction(slot) and b.ShowTip or nil
@@ -436,7 +525,7 @@ local function updateLayer()
     for _,b in ipairs(buttons) do
         showLayer(b)
         refreshButton(b)
-        if GameTooltip:IsOwned(b) then tip(b) end
+        if b:IsMouseMotionFocus() then tip(b) end
     end
 end
 -- Mouse editing. Dragging picks an action up, left click or release places or

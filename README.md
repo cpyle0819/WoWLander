@@ -11,7 +11,8 @@ Shows your ZSA Moonlander on screen as your action bar in World of Warcraft: For
 - Hold Shift, Ctrl or Alt to see and use that layer, and drop abilities on it. Faded keys have nothing of their own there
 - Cooldowns, charges, range, procs and cast effects work like the default action bar
 - Drop an ability on an empty key to bind it
-- Click a key to use its ability or open its panel, such as the map or spellbook
+- Keys that open a panel, such as the map or spellbook, show its icon and tooltip
+- Click a key to use its ability or open its panel
 - Blizzard's menu, bags and XP bar stay, without the extra action slots
 - Keys light up gold while pressed (turn off under **Options > AddOns > WoWLander**)
 - Move and scale it in Edit Mode
@@ -48,7 +49,7 @@ An optional add-on that sets up comfortable key bindings for Warriors. Copy the 
 
 - Replaces your current layout with one for each stance, and restores yours when you turn it off
 - Places new abilities as you learn them, including in the stances your talents open up (Vanguard puts Charge in Defensive Stance)
-- Works around your WASD keys, and keeps Tab, Space and B as they are
+- Works around your WASD keys, and keeps Tab, Space, B and any key that opens a panel (such as C for your character) as they are
 - A and D strafe, the mouse wheel changes stance, and Shift + wheel zooms
 
 Keys it manages can't be edited by hand. You can still place things on the others.
