@@ -19,8 +19,17 @@ local kept={W=true,A=true,S=true,D=true,SPACE=true,TAB=true,B=true,ESCAPE=true,E
 -- Easiest first. The first list changes with the stance, the second does not.
 local stanceKeys={"E","Q","R","F","C","2","3","X","V","1","G","4"}
 local sharedKeys={"Z","T","THUMB","5","S-E","S-Q","S-R","S-F","S-C","S-2","S-3","S-X","S-V","S-1","S-G","S-4","S-Z","S-T","S-5"}
+-- Keys that open a panel, such as C for the character, keep doing so. This
+-- reads the player's own binding, underneath any the add-on has set.
+local notPanels={TOGGLESHEATH=true,TOGGLERUN=true,TOGGLEAUTORUN=true,TOGGLEUI=true,TOGGLEFPS=true,TOGGLEMUSIC=true,TOGGLESOUND=true,TOGGLEACTIONBARLOCK=true,TOGGLE_VOICE_PUSH_TO_TALK=true}
+local function opensPanel(key)
+    local command=GetBindingAction(key) or ""
+    return (command:match("^TOGGLE") or command:match("^OPEN")) and not notPanels[command]
+end
+-- Shared keys that stand in for a stance key that opens a panel, best first.
+local standIns={"T","Z","5"}
 local function findKeys()
-    local rows,found,used=ns.left,{},{}
+    local rows,found,used,panels=ns.left,{},{},{}
     local dr,dc
     for r=1,#rows-1 do
         for c=2,7 do
@@ -31,8 +40,8 @@ local function findKeys()
     local function add(name,key)
         if ns.Usable(key) and not kept[key] and not used[key] then
             used[key]=true
-            found[name]=key
-            found["S-"..name]="SHIFT-"..key
+            if opensPanel(key) then panels[name]=true else found[name]=key end
+            if not opensPanel("SHIFT-"..key) then found["S-"..name]="SHIFT-"..key end
         end
     end
     for _,list in ipairs({stanceKeys,sharedKeys}) do
@@ -46,6 +55,16 @@ local function findKeys()
     end
     for _,key in ipairs(ns.thumbs) do
         if not found.THUMB then add("THUMB",key) end
+    end
+    for _,name in ipairs(stanceKeys) do
+        if panels[name] then
+            for _,other in ipairs(standIns) do
+                if found[other] then
+                    found[name],found[other]=found[other],nil
+                    break
+                end
+            end
+        end
     end
     return found
 end

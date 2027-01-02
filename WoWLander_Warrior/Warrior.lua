@@ -8,6 +8,8 @@
 --   E main attack    Q get to or get hold of a target    R interrupt
 --   F reactive hit   C debuff     V slow or disarm       X area attack
 --   4 the stance's long cooldown
+-- A key that opens a panel (C by default) is left alone. Its job moves to T,
+-- and whatever wanted T takes the next free shared key.
 WoWLander.RegisterClass("WARRIOR",{
     title="Warrior",
     warning="A and D will strafe, and the mouse wheel will change stance (hold Shift to zoom).",
